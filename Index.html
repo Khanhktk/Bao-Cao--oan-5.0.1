@@ -1,0 +1,1353 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>Cổng Báo Cáo Đoàn – v3.1</title>
+<meta name="description" content="Hệ thống báo cáo định kỳ, đột xuất, chỉ tiêu công tác năm và giao việc tự động"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body,#root{height:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#f1f5f9;color:#0f172a;-webkit-font-smoothing:antialiased}
+input,textarea,select,button{font-family:inherit}
+button{cursor:pointer}
+textarea{resize:vertical}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:9px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.spin{animation:spin 1s linear infinite}
+.fadeUp{animation:fadeUp .25s ease}
+@media print{.no-print{display:none!important}body{background:#fff}.print-page{box-shadow:none!important;border:none!important}}
+</style>
+</head>
+<body>
+<div id="root">
+  <div style="height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;flex-direction:column;gap:14px">
+    <div style="width:48px;height:48px;border:4px solid #6366f1;border-top-color:transparent;border-radius:50%" class="spin"></div>
+    <p style="color:rgba(255,255,255,.5);font-weight:800;letter-spacing:2px;font-size:13px">ĐANG KHỞI ĐỘNG…</p>
+  </div>
+</div>
+<script type="text/babel">
+const {useState,useMemo,useEffect,useCallback,useRef}=React;
+
+/* ═══════════════════ CONSTANTS ═══════════════════ */
+const APP_VERSION='3.1.1';
+const STORAGE_KEY='cong_bao_cao_doan_v31';
+const n=new Date();
+const CURRENT_YEAR=n.getFullYear();
+const CURRENT_MONTH=`${String(n.getMonth()+1).padStart(2,'0')}_${CURRENT_YEAR}`;
+const MONTHS=Array.from({length:12},(_,i)=>`${String(i+1).padStart(2,'0')}_${CURRENT_YEAR}`);
+const fmtMonth=m=>{const[mo,y]=(m||CURRENT_MONTH).split('_');return`Tháng ${mo}/${y}`};
+const today=()=>new Date().toLocaleDateString('vi-VN');
+const xid=p=>`${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,6)}`;
+const toN=v=>Number(v||0);
+const safe=v=>(v&&String(v).trim())||'Chưa có nội dung.';
+const parseDMY=s=>{if(!s)return null;const[d,m,y]=s.split('/').map(Number);return new Date(y,m-1,d)};
+const overdue=s=>{const p=parseDMY(s);return p&&p<new Date(new Date().setHours(0,0,0,0))};
+const MAX_FILE_SIZE=3*1024*1024; // 3MB per file
+const MAX_FILES=5;
+
+/* ═══════════════════ REPORT SCHEMA ═══════════════════ */
+const DEFAULT_REPORT_SECTIONS=[
+  {id:'members',title:'I. Tình hình đoàn viên, BCH',color:'#2563eb',fields:[
+    {id:'total_members',label:'Tổng số đoàn viên',type:'number',required:true},
+    {id:'party_members',label:'Đảng viên sinh hoạt Đoàn',type:'number'},
+    {id:'ethnic_members',label:'Đoàn viên dân tộc thiểu số',type:'number'},
+    {id:'new_members',label:'Đoàn viên mới trong tháng',type:'number'},
+    {id:'transferred_in',label:'Chuyển đến',type:'number'},
+    {id:'transferred_out',label:'Chuyển đi',type:'number'},
+    {id:'bch_total',label:'Ủy viên BCH',type:'number'},
+    {id:'bch_secretary',label:'Bí thư',type:'number'},
+    {id:'bch_deputy',label:'Phó Bí thư',type:'number'},
+    {id:'edu_university',label:'Trình độ đại học trở lên',type:'number'},
+    {id:'political_trained',label:'Đã qua bồi dưỡng LLCT',type:'number'},
+    {id:'member_note',label:'Nhận xét biến động đoàn viên',type:'textarea'}
+  ]},
+  {id:'results',title:'II. Kết quả công tác trọng tâm',color:'#059669',fields:[
+    {id:'political_education',label:'Giáo dục chính trị, tư tưởng',type:'textarea',required:true},
+    {id:'movement_result',label:'Phong trào hành động / tình nguyện',type:'textarea',required:true},
+    {id:'youth_support',label:'Đồng hành, hỗ trợ thanh niên',type:'textarea'},
+    {id:'union_building',label:'Xây dựng Đoàn, tham gia xây dựng Đảng',type:'textarea',required:true},
+    {id:'party_admitted',label:'Đoàn viên ưu tú được kết nạp Đảng',type:'number'},
+    {id:'party_official',label:'Đảng viên dự bị chuyển chính thức',type:'number'},
+    {id:'highlight_activity',label:'Hoạt động nổi bật trong tháng',type:'textarea',required:true},
+    {id:'evidence_links',label:'Minh chứng / đường dẫn hình ảnh, tài liệu',type:'textarea'}
+  ]},
+  {id:'evaluation',title:'III. Đánh giá chung và kế hoạch',color:'#d97706',fields:[
+    {id:'pros',label:'Ưu điểm',type:'textarea'},
+    {id:'cons',label:'Hạn chế, nguyên nhân',type:'textarea'},
+    {id:'proposal',label:'Đề xuất, kiến nghị',type:'textarea'},
+    {id:'plan_next',label:'Phương hướng tháng tới',type:'textarea',required:true}
+  ]}
+];
+
+const DEFAULT_ADHOC_SECTIONS=[
+  {id:'adhoc_basic',title:'I. Thông tin công việc phát sinh',color:'#dc2626',fields:[
+    {id:'title',label:'Tên công việc phát sinh',type:'text',required:true},
+    {id:'source',label:'Nguồn phát sinh / chỉ đạo',type:'text'},
+    {id:'content',label:'Nội dung công việc',type:'textarea',required:true},
+    {id:'urgency',label:'Mức độ',type:'select',options:['Thường','Quan trọng','Khẩn'],required:true},
+    {id:'start_date',label:'Ngày phát sinh (dd/mm/yyyy)',type:'text'},
+    {id:'deadline',label:'Hạn hoàn thành (dd/mm/yyyy)',type:'text'}
+  ]},
+  {id:'adhoc_result',title:'II. Kết quả xử lý',color:'#7c3aed',fields:[
+    {id:'participants',label:'Lực lượng tham gia / số đoàn viên',type:'textarea'},
+    {id:'result',label:'Kết quả đạt được',type:'textarea'},
+    {id:'difficulty',label:'Khó khăn, vướng mắc',type:'textarea'},
+    {id:'recommendation',label:'Kiến nghị lên cấp trên',type:'textarea'}
+  ]}
+];
+
+/* ═══════════════════ INDICATORS (39 tiêu chí từ PDF) ═══════════════════ */
+const INDICATORS_2026=[
+  {id:'tc01',group:'A. Giáo dục chính trị, tư tưởng',name:'Tổ chức học tập, quán triệt, tuyên truyền 02 chuyên đề học tập và làm theo tư tưởng, đạo đức, phong cách Hồ Chí Minh năm 2026',target:2,unit:'chuyên đề',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả; đường link tin, bài thể hiện hoạt động.',scoring:'Có tổ chức: 03 điểm; không tổ chức: 0 điểm.',active:true},
+  {id:'tc02',group:'A. Giáo dục chính trị, tư tưởng',name:'100% cơ sở Đoàn có hình thức triển khai học tập, quán triệt và kiểm tra việc nghiên cứu Nghị quyết Đại hội Đảng các cấp; Nghị quyết Đại hội Đoàn toàn tỉnh và Đại hội Đoàn Công an tỉnh lần thứ I, nhiệm kỳ 2025-2030',target:100,unit:'% cơ sở',points:5,bonusPoints:0,weight:2,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả; đường link tin, bài.',scoring:'Có tổ chức: 05 điểm; không tổ chức: 0 điểm.',active:true},
+  {id:'tc03',group:'A. Giáo dục chính trị, tư tưởng',name:'Có giải pháp hiệu quả trong tuyên truyền, học tập, quán triệt Nghị quyết của Đảng, của Đoàn, giáo dục lý tưởng cách mạng, đạo đức, lối sống cho thanh niên',target:1,unit:'giải pháp',points:5,bonusPoints:0,weight:2,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả; đường link bài viết, hình ảnh.',scoring:'Có tổ chức: 05 điểm; không tổ chức: 0 điểm.',active:true},
+  {id:'tc04',group:'A. Giáo dục chính trị, tư tưởng',name:'100% cán bộ đoàn, đoàn viên hoàn thành kiểm tra sau khi học tập Nghị quyết Đại hội XIV của Đảng và Nghị quyết Đại hội MTTQVN nhiệm kỳ 2026-2031',target:100,unit:'% cán bộ, ĐV',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả.',scoring:'Đạt 100%: 03 điểm; dưới 100%: 0 điểm.',active:true},
+  {id:'tc05',group:'B. Chuyển đổi số, truyền thông',name:'Có hoạt động đăng ký thực hiện chuyển đổi số tại đơn vị, bảo đảm thu hút đông đảo đoàn viên thanh niên tham gia',target:1,unit:'hoạt động',points:4,bonusPoints:0,weight:2,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả; đường link bài viết, hình ảnh.',scoring:'Có tổ chức: 04 điểm; không tổ chức: 0 điểm.',active:true},
+  {id:'tc06',group:'C. Hoạt động kỷ niệm, tuyên truyền',name:'Tổ chức hoặc phối hợp tổ chức ít nhất 05 hoạt động kỷ niệm các ngày lễ lớn: 95 năm thành lập Đoàn; 51 năm Giải phóng miền Nam; 136 năm Ngày sinh Bác Hồ; 81 năm truyền thống CAND và Quốc khánh',target:5,unit:'hoạt động',points:3,bonusPoints:0,weight:2,autoTask:true,dueDay:28,evidence:'Tóm tắt kết quả; danh mục văn bản; đường link tin, bài.',scoring:'Đạt đủ: 03 điểm; đạt 02: 01 điểm; dưới 02: 0 điểm.',active:true},
+  {id:'tc07',group:'C. Hoạt động kỷ niệm, tuyên truyền',name:'Tổ chức tuyên truyền kỷ niệm: Hà Huy Tập, Phạm Văn Đồng, Huỳnh Thúc Kháng, Trần Quốc Hoàn, Hồ Tùng Mậu, Phạm Hữu Lầu năm 2026',target:1,unit:'đợt tuyên truyền',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Báo cáo kết quả tuyên truyền; hình thức, ngày tuyên truyền; đường link tin bài.',scoring:'Đạt yêu cầu: 03 điểm; không đạt: 0 điểm.',active:true},
+  {id:'tc08',group:'C. Hoạt động kỷ niệm, tuyên truyền',name:'Tổ chức hoặc phối hợp ít nhất 01 hành trình đến với các địa chỉ đỏ, bảo tàng',target:1,unit:'hành trình',points:2,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả; đường link tin, bài.',scoring:'Đạt điều kiện: 02 điểm; không đạt: 0 điểm.',active:true},
+  {id:'tc09',group:'D. Văn hóa đọc, pháp luật, đối thoại',name:'Tổ chức hoặc phối hợp ít nhất 01 hoạt động nâng cao văn hóa đọc cho đoàn viên, thanh niên',target:1,unit:'hoạt động',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả; đường link tin hoạt động/hình ảnh.',scoring:'Đạt điều kiện: 03 điểm; không đạt: 0 điểm.',active:true},
+  {id:'tc10',group:'D. Văn hóa đọc, pháp luật, đối thoại',name:'Tổ chức hoặc phối hợp ít nhất 01 hoạt động hưởng ứng Ngày Pháp luật Việt Nam 9/11 (từ 15/10 đến 15/11/2026)',target:1,unit:'hoạt động',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:15,evidence:'Văn bản triển khai; báo cáo kết quả; đường link tin hoạt động/hình ảnh.',scoring:'Đạt điều kiện: 03 điểm; không đạt: 0 điểm.',active:true},
+  {id:'tc11',group:'D. Văn hóa đọc, pháp luật, đối thoại',name:'Tham mưu để người đứng đầu đối thoại với thanh niên theo Luật Thanh niên 2020',target:1,unit:'cuộc đối thoại',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Kết quả hoạt động; danh mục văn bản chỉ đạo; đường link tin hoạt động/hình ảnh.',scoring:'Đạt điều kiện: 03 điểm; không đạt: 0 điểm.',active:true},
+  {id:'tc12',group:'D. Văn hóa đọc, pháp luật, đối thoại',name:'Tổ chức hoặc phối hợp ít nhất 03 hoạt động tuyên truyền pháp luật, trong đó có 01 hoạt động tuyên truyền phòng, chống ma túy cho thanh thiếu nhi',target:3,unit:'hoạt động',points:2,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Kết quả hoạt động; danh mục văn bản đã ban hành; đường link tin hoạt động/hình ảnh.',scoring:'Có tổ chức: 02 điểm; không tổ chức: 0 điểm.',active:true},
+  {id:'tc13',group:'E. Tình nguyện, an sinh, môi trường',name:'Tổ chức hoặc phối hợp ít nhất 01 xã hỗ trợ hoàn thành các tiêu chí nông thôn mới hoặc đô thị văn minh',target:1,unit:'xã/địa bàn',points:5,bonusPoints:0,weight:2,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo tóm tắt kết quả; đường link tin hoạt động/hình ảnh.',scoring:'Đảm bảo điều kiện: 05 điểm; không đảm bảo: 0 điểm.',active:true},
+  {id:'tc14',group:'E. Tình nguyện, an sinh, môi trường',name:'Tổ chức Ngày cao điểm chung tay xây dựng nông thôn mới, đô thị văn minh trong Tháng Thanh niên và Chiến dịch Thanh niên tình nguyện hè',target:1,unit:'đợt cao điểm',points:20,bonusPoints:0,weight:5,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo tóm tắt kết quả; đường link tin hoạt động/hình ảnh.',scoring:'Đảm bảo điều kiện: 20 điểm; không đảm bảo: 0 điểm.',active:true},
+  {id:'tc15',group:'F. Văn hóa, văn nghệ, thể thao',name:'Tổ chức hoặc phối hợp ít nhất 01 hoạt động văn hóa, văn nghệ, thể dục thể thao trong đoàn viên thanh niên',target:1,unit:'hoạt động',points:4,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo tóm tắt kết quả; đường link tin hoạt động/hình ảnh.',scoring:'Có hoạt động: 04 điểm; không có: 0 điểm.',active:true},
+  {id:'tc16',group:'E. Tình nguyện, an sinh, môi trường',name:'Tổ chức đồng loạt Ngày Chủ nhật xanh vào các ngày 22/3, 24/5, 26/7, 20/9',target:4,unit:'ngày Chủ nhật xanh',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:22,evidence:'Kế hoạch/văn bản; báo cáo tóm tắt kết quả; đường link tin hoạt động/hình ảnh.',scoring:'Đảm bảo điều kiện: 03 điểm; không đảm bảo: 0 điểm.',active:true},
+  {id:'tc17',group:'E. Tình nguyện, an sinh, môi trường',name:'Tổ chức hoặc phối hợp Chương trình Tình nguyện mùa đông và Xuân Tình nguyện',target:1,unit:'chương trình',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Kế hoạch triển khai; báo cáo kết quả; đường link tin hoạt động/hình ảnh.',scoring:'Có tổ chức: 03 điểm; không tổ chức: 0 điểm.',active:true},
+  {id:'tc18',group:'E. Tình nguyện, an sinh, môi trường',name:'Có công trình thanh niên',target:1,unit:'công trình',points:4,bonusPoints:0,weight:2,autoTask:true,dueDay:28,evidence:'Kế hoạch triển khai; báo cáo kết quả; đường link tin hoạt động/hình ảnh.',scoring:'Có công trình: 04 điểm; không có: 0 điểm.',active:true},
+  {id:'tc19',group:'B. Chuyển đổi số, truyền thông',name:'Tổ chức hoặc phối hợp hoạt động hưởng ứng Ngày Chuyển đổi số quốc gia 10/10',target:1,unit:'hoạt động',points:2,bonusPoints:0,weight:1,autoTask:true,dueDay:10,evidence:'Văn bản triển khai; báo cáo kết quả; đường link tin hoạt động nêu rõ nội dung, địa điểm, thời gian.',scoring:'Có tổ chức: 02 điểm; không tổ chức: 0 điểm.',active:true},
+  {id:'tc20',group:'C. Hoạt động kỷ niệm, tuyên truyền',name:'Tổ chức hoặc phối hợp ít nhất 02 hoạt động tuyên truyền về chủ quyền biển đảo, biên giới cho thanh thiếu nhi',target:2,unit:'hoạt động',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Kết quả hoạt động; danh mục văn bản chỉ đạo; đường link tin hoạt động/hình ảnh.',scoring:'Đạt điều kiện: 03 điểm; không đạt: 0 điểm.',active:true},
+  {id:'tc21',group:'E. Tình nguyện, an sinh, môi trường',name:'Tổ chức hoặc phối hợp xóa ít nhất 01 điểm đen về ô nhiễm môi trường; duy trì ít nhất 01 hoạt động vệ sinh môi trường hằng tháng',target:12,unit:'tháng duy trì',points:3,bonusPoints:5,weight:2,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả tổ chức; đường link tin hoạt động/hình ảnh.',scoring:'Có tổ chức: 03 điểm; không tổ chức: 0 điểm; duy trì đủ 12 tháng: +05 điểm.',active:true},
+  {id:'tc22',group:'G. Quốc tế thanh niên',name:'Tổ chức hoạt động quốc tế thanh niên: nói chuyện, sinh hoạt chuyên đề, thông tin tuyên truyền đối ngoại; hoạt động kỷ niệm ngày lễ lớn liên quan quốc tế',target:1,unit:'hoạt động',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Kế hoạch tổ chức; đánh giá kết quả; đường link tin hoạt động/hình ảnh.',scoring:'Đảm bảo: 03 điểm; không đảm bảo: 0 điểm.',active:true},
+  {id:'tc23',group:'H. Xây dựng Đoàn',name:'Rà soát, bổ sung quy hoạch nhiệm kỳ 2025-2030 và xây dựng quy hoạch nhiệm kỳ 2030-2035',target:1,unit:'nội dung',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Hồ sơ/văn bản rà soát, bổ sung quy hoạch và báo cáo kết quả.',scoring:'Đảm bảo: 03 điểm; không đảm bảo: 0 điểm.',active:true},
+  {id:'tc24',group:'H. Xây dựng Đoàn',name:'100% đoàn viên đăng ký thực hiện Chương trình Rèn luyện đoàn viên',target:100,unit:'% đoàn viên',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Danh sách/biểu tổng hợp đoàn viên đăng ký Chương trình Rèn luyện đoàn viên.',scoring:'Đạt 100%: 03 điểm; từ 70% đến dưới 100%: 01 điểm; dưới 70%: 0 điểm.',active:true},
+  {id:'tc25',group:'H. Xây dựng Đoàn',name:'80% đoàn viên được đánh giá hoàn thành xuất sắc nhiệm vụ năm 2025',target:80,unit:'% đoàn viên',points:3,bonusPoints:0,weight:1,autoTask:false,dueDay:28,evidence:'Bảng đánh giá/xếp loại đoàn viên năm.',scoring:'Đảm bảo: 03 điểm; không đảm bảo: 0 điểm.',active:true},
+  {id:'tc26',group:'I. Địa bàn đặc thù, dân vận',name:'Tổ chức hoặc phối hợp ít nhất 01 hoạt động tại địa bàn có đông thanh niên, trong thanh niên khu vực đặc thù',target:1,unit:'hoạt động',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Đường link tin hoạt động/hình ảnh rõ nội dung, thời gian tổ chức.',scoring:'Có tổ chức: 03 điểm; không tổ chức: 0 điểm.',active:true},
+  {id:'tc27',group:'I. Địa bàn đặc thù, dân vận',name:'Tổ chức hoặc phối hợp ít nhất 01 hoạt động thăm hỏi chức sắc tôn giáo hoặc già làng, trưởng bản nhân dịp lễ, tết',target:1,unit:'hoạt động',points:3,bonusPoints:0,weight:1,autoTask:true,dueDay:28,evidence:'Đường link tin hoạt động/hình ảnh rõ nội dung, thời gian tổ chức.',scoring:'Có tổ chức: 03 điểm; không tổ chức: 0 điểm.',active:true},
+  {id:'tc28',group:'J. Tham gia xây dựng Đảng',name:'Hoàn thành chỉ tiêu giới thiệu đoàn viên ưu tú cho Đảng',target:100,unit:'% chỉ tiêu',points:4,bonusPoints:0,weight:2,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả thực hiện.',scoring:'Đạt 100%: 04 điểm; từ 70% đến dưới 100%: 02 điểm; dưới 70%: 0 điểm.',active:true},
+  {id:'tc29',group:'J. Tham gia xây dựng Đảng',name:'Hoàn thành chỉ tiêu kết nạp đảng viên mới từ đoàn viên ưu tú',target:70,unit:'% chỉ tiêu',points:4,bonusPoints:0,weight:2,autoTask:true,dueDay:28,evidence:'Báo cáo tóm tắt kết quả; số lượng đoàn viên ưu tú được kết nạp/tổng chỉ tiêu; văn bản xác nhận có xác nhận cấp ủy.',scoring:'Đạt từ 70% đến 100%: 04 điểm; dưới 70%: 0 điểm.',active:true},
+  {id:'tc30',group:'H. Xây dựng Đoàn',name:'Có giải pháp hiệu quả đổi mới phương thức hoạt động Đoàn phù hợp với tình hình mới',target:1,unit:'giải pháp',points:6,bonusPoints:0,weight:2,autoTask:true,dueDay:28,evidence:'Văn bản triển khai; báo cáo kết quả; link bài viết và hình ảnh.',scoring:'Có giải pháp: 06 điểm; không có: 0 điểm.',active:true},
+  {id:'tc31',group:'K. Chương trình công tác',name:'Hoàn thành 100% các chỉ tiêu, nhiệm vụ đề ra trong chương trình công tác năm 2025 của đơn vị',target:100,unit:'% nhiệm vụ',points:10,bonusPoints:0,weight:3,autoTask:false,dueDay:28,evidence:'Chương trình công tác năm; báo cáo đánh giá kết quả thực hiện các chỉ tiêu, nhiệm vụ đề ra.',scoring:'Đảm bảo 100%: 10 điểm; từ 60% đến dưới 100%: 05 điểm; dưới 60%: 0 điểm.',active:true},
+  {id:'tc32',group:'K. Chương trình công tác',name:'Hoàn thành 100% nhiệm vụ trọng tâm cấp ủy giao trong năm',target:100,unit:'% nhiệm vụ',points:10,bonusPoints:0,weight:3,autoTask:false,dueDay:28,evidence:'Báo cáo đánh giá kết quả thực hiện các chỉ tiêu, nhiệm vụ được giao trong năm.',scoring:'Đảm bảo 100%: 10 điểm; từ 60% đến dưới 100%: 05 điểm; dưới 60%: 0 điểm.',active:true},
+  {id:'tc33',group:'L. Chỉ tiêu Đoàn cấp trên phân bổ',name:'Hoàn thành các chỉ tiêu do Đoàn cấp trên phân bổ: hiện thực hóa 01 ý tưởng/sáng kiến; trồng 150 cây xanh; hỗ trợ 10 thanh thiếu nhi yếu thế; đồng hành cùng Công an xã; xóa nhà tạm; tổng vệ sinh hằng tuần',target:6,unit:'chỉ tiêu thành phần',points:50,bonusPoints:0,weight:5,autoTask:true,dueDay:28,evidence:'Báo cáo đánh giá kết quả thực hiện các chỉ tiêu được giao; đường link bài viết và hình ảnh.',scoring:'Thực hiện 100%: 50 điểm; từ 03 đến 04 chỉ tiêu: 05 điểm; dưới 02 chỉ tiêu: 0 điểm.',active:true},
+  {id:'tc34',group:'H. Xây dựng Đoàn',name:'Thực hiện đảm bảo theo quy định của Điều lệ Đoàn',target:1,unit:'nội dung',points:10,bonusPoints:0,weight:3,autoTask:false,dueDay:28,evidence:'Biên bản họp phản ánh trong sổ họp; đoàn vụ, đoàn tịch.',scoring:'Đảm bảo: 10 điểm; không đảm bảo: 0 điểm.',active:true},
+  {id:'tc35',group:'M. Kỷ luật, nền nếp',name:'Không có cán bộ đoàn, đoàn viên vi phạm bị xử lý kỷ luật',target:1,unit:'nội dung',points:20,bonusPoints:0,weight:4,autoTask:false,dueDay:28,evidence:'Ban Thanh niên tự chấm.',scoring:'Đảm bảo: 20 điểm; không đảm bảo: 0 điểm; đơn vị bị hạ 01 bậc xếp loại thi đua cuối năm.',active:true},
+  {id:'tc36',group:'N. Báo cáo, chỉ đạo cấp trên',name:'Thực hiện đảm bảo chế độ báo cáo theo quy định và báo cáo kịp thời các vấn đề đột xuất theo ý kiến chỉ đạo của Đoàn cấp trên',target:100,unit:'% chế độ báo cáo',points:20,bonusPoints:0,weight:4,autoTask:true,dueDay:10,evidence:'Ban Thanh niên tự chấm; dữ liệu báo cáo định kỳ và báo cáo đột xuất trên hệ thống.',scoring:'Đảm bảo 100%: 20 điểm; từ 70% đến dưới 100%: 10 điểm; dưới 60%: 0 điểm.',active:true},
+  {id:'tc37',group:'O. Quản lý nhà nước về thanh niên',name:'Tham mưu triển khai đầy đủ và hiệu quả công tác quản lý nhà nước về thanh niên trong Công an; các đề án, chương trình, kế hoạch, hướng dẫn của Công an tỉnh liên quan công tác thanh niên Công an',target:1,unit:'nội dung',points:30,bonusPoints:0,weight:5,autoTask:false,dueDay:28,evidence:'Ban Thanh niên tự chấm.',scoring:'Đảm bảo: 20 điểm; không đảm bảo: 0 điểm.',active:true},
+  {id:'tc38',group:'N. Báo cáo, chỉ đạo cấp trên',name:'Tham gia đầy đủ các hoạt động, hội nghị do Đoàn cấp trên tổ chức và triệu tập',target:100,unit:'% hoạt động/hội nghị',points:10,bonusPoints:0,weight:3,autoTask:false,dueDay:28,evidence:'Ban Thanh niên tự chấm; danh sách tham gia, giấy mời, hình ảnh/hồ sơ liên quan.',scoring:'Tham gia 100%: 10 điểm; từ 60% đến dưới 100%: 05 điểm; dưới 60%: 0 điểm.',active:true},
+  {id:'tc39',group:'N. Báo cáo, chỉ đạo cấp trên',name:'Thực hiện nghiêm túc ý kiến chỉ đạo của Đoàn cấp trên',target:1,unit:'nội dung',points:30,bonusPoints:0,weight:5,autoTask:false,dueDay:28,evidence:'Ban Thanh niên tự chấm.',scoring:'Đảm bảo: 30 điểm; không đảm bảo: 0 điểm.',active:true}
+];
+
+/* ═══════════════════ FILE HELPERS ═══════════════════ */
+function readFileAsBase64(file){
+  return new Promise((resolve,reject)=>{
+    if(file.size>MAX_FILE_SIZE){reject(new Error(`File "${file.name}" vượt quá 3MB`));return}
+    const r=new FileReader();
+    r.onload=e=>resolve({name:file.name,type:file.type,size:file.size,data:e.target.result,addedAt:today()});
+    r.onerror=()=>reject(new Error('Lỗi đọc file'));
+    r.readAsDataURL(file);
+  });
+}
+function downloadFile(f){const a=document.createElement('a');a.href=f.data;a.download=f.name;a.click()}
+function fileIcon(type=''){if(type.includes('image'))return '🖼️';if(type.includes('pdf'))return '📄';if(type.includes('word')||type.includes('document'))return '📝';if(type.includes('sheet')||type.includes('excel'))return '📊';if(type.includes('video'))return '🎬';return '📎'}
+function fmtBytes(b){if(b<1024)return b+'B';if(b<1024*1024)return(b/1024).toFixed(1)+'KB';return(b/(1024*1024)).toFixed(1)+'MB'}
+
+/* ═══════════════════ FILE UPLOADER COMPONENT ═══════════════════ */
+function FileUploader({files=[],onChange,label='Đính kèm tài liệu / hình ảnh minh chứng',maxFiles=MAX_FILES}){
+  const [loading,setLoading]=useState(false);
+  const [err,setErr]=useState('');
+  const ref=useRef();
+  async function handleFiles(fileList){
+    setErr('');
+    if(files.length+fileList.length>maxFiles){setErr(`Chỉ được đính kèm tối đa ${maxFiles} file`);return}
+    setLoading(true);
+    try{
+      const added=await Promise.all(Array.from(fileList).map(readFileAsBase64));
+      onChange([...files,...added]);
+    }catch(e){setErr(e.message)}
+    setLoading(false);
+  }
+  function remove(i){onChange(files.filter((_,idx)=>idx!==i))}
+  return(
+    <div style={{marginBottom:14}}>
+      <label style={{display:'block',fontSize:10,fontWeight:950,color:'#64748b',letterSpacing:.6,textTransform:'uppercase',marginBottom:7}}>{label}</label>
+      <div onClick={()=>ref.current.click()}
+        style={{border:'2px dashed #c7d2fe',borderRadius:12,padding:'16px 20px',background:'#f8fafc',cursor:'pointer',textAlign:'center',transition:'all .2s'}}
+        onDragOver={e=>{e.preventDefault();e.currentTarget.style.borderColor='#6366f1';e.currentTarget.style.background='#eef2ff'}}
+        onDragLeave={e=>{e.currentTarget.style.borderColor='#c7d2fe';e.currentTarget.style.background='#f8fafc'}}
+        onDrop={e=>{e.preventDefault();e.currentTarget.style.borderColor='#c7d2fe';e.currentTarget.style.background='#f8fafc';handleFiles(e.dataTransfer.files)}}>
+        <input ref={ref} type="file" multiple style={{display:'none'}} accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg,.mp4,.zip"
+          onChange={e=>handleFiles(e.target.files)}/>
+        {loading?<span style={{color:'#6366f1',fontWeight:800}}>⏳ Đang xử lý file...</span>:<span style={{color:'#64748b',fontWeight:700,fontSize:13}}>📎 Kéo thả hoặc click để đính kèm file (PDF, Word, Excel, ảnh…) · Tối đa {maxFiles} file, mỗi file ≤ 3MB</span>}
+      </div>
+      {err&&<p style={{color:'#dc2626',fontWeight:800,fontSize:12,marginTop:5}}>{err}</p>}
+      {files.length>0&&(
+        <div style={{marginTop:10,display:'flex',flexDirection:'column',gap:7}}>
+          {files.map((f,i)=>(
+            <div key={i} style={{display:'flex',alignItems:'center',gap:10,padding:'8px 12px',background:'#fff',border:'1px solid #e2e8f0',borderRadius:10}}>
+              <span style={{fontSize:18}}>{fileIcon(f.type)}</span>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontWeight:800,fontSize:13,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{f.name}</div>
+                <div style={{fontSize:11,color:'#94a3b8',fontWeight:700}}>{fmtBytes(f.size)} · {f.addedAt}</div>
+              </div>
+              <button onClick={()=>downloadFile(f)} style={{background:'#eff6ff',border:'none',borderRadius:7,padding:'5px 9px',fontSize:12,color:'#2563eb',fontWeight:800}}>⬇ Tải</button>
+              <button onClick={()=>remove(i)} style={{background:'#fee2e2',border:'none',borderRadius:7,padding:'5px 9px',fontSize:12,color:'#dc2626',fontWeight:800}}>✕</button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════ DB INIT ═══════════════════ */
+function initDB(){
+  try{const r=localStorage.getItem(STORAGE_KEY);if(r)return JSON.parse(r)}catch(e){}
+  const units={
+    admin:{id:'admin',name:'Ban Thường vụ / Quản trị',type:'admin'},
+    unit_cq:{id:'unit_cq',name:'Chi đoàn Khối Cơ quan',type:'unit'},
+    unit_cscd1:{id:'unit_cscd1',name:'Chi đoàn I-CSCĐ',type:'unit'},
+    unit_cscd2:{id:'unit_cscd2',name:'Chi đoàn II-CSCĐ',type:'unit'},
+    unit_csbvmt:{id:'unit_csbvmt',name:'Chi đoàn CSBVMT',type:'unit'},
+    unit_kv2:{id:'unit_kv2',name:'Chi đoàn Khu vực 2',type:'unit'},
+    unit_kv3:{id:'unit_kv3',name:'Chi đoàn Khu vực 3',type:'unit'}
+  };
+  const db={
+    version:APP_VERSION,units,
+    passwords:{admin:'admin@2026',unit_cq:'123456',unit_cscd1:'123456',unit_cscd2:'123456',unit_csbvmt:'123456',unit_kv2:'123456',unit_kv3:'123456'},
+    settings:{deadlineDay:10,isLocked:false,allowOverride:{},sessionTimeout:45},
+    reportSections:DEFAULT_REPORT_SECTIONS,
+    adhocSections:DEFAULT_ADHOC_SECTIONS,
+    indicators:[...INDICATORS_2026],
+    reports:{},adhocReports:{},tasks:{},taskProgress:{},audit:[],
+    announcements:[{id:xid('ann'),title:'Hệ thống báo cáo Đoàn v3.1 đã hoạt động',body:'Các chi đoàn cập nhật báo cáo định kỳ, công việc phát sinh và tiến độ nhiệm vụ được giao. Có thể đính kèm file minh chứng trực tiếp.',priority:'high',createdAt:today(),author:'Ban Thường vụ'}]
+  };
+  // seed sample data
+  const uids=Object.values(units).filter(u=>u.type==='unit').map(u=>u.id);
+  ['01','02','03','04','05'].forEach((m,mi)=>{
+    uids.slice(0,5).forEach((uid,k)=>{
+      const base=20+mi+k;
+      const key=`${uid}_${m}_${CURRENT_YEAR}`;
+      db.reports[key]={id:key,unitId:uid,unitName:units[uid].name,month:`${m}_${CURRENT_YEAR}`,status:'submitted',submittedAt:`0${Math.min(k+3,9)}/${m}/${CURRENT_YEAR}`,version:1,files:[],data:{total_members:base,party_members:Math.floor(base*.35),new_members:k%2,ethnic_members:Math.floor(base*.08),bch_total:3,bch_secretary:1,bch_deputy:1,edu_university:Math.floor(base*.7),political_trained:Math.floor(base*.45),political_education:'Tổ chức sinh hoạt chuyên đề, quán triệt văn bản chỉ đạo của Đoàn cấp trên; duy trì sinh hoạt chi đoàn định kỳ.',movement_result:'Tổ chức hoạt động tình nguyện, hỗ trợ địa bàn, tham gia vệ sinh môi trường và các hoạt động do đơn vị phát động.',youth_support:'Quan tâm nắm bắt tư tưởng, động viên đoàn viên hoàn thành nhiệm vụ chuyên môn.',union_building:'Bình xét đoàn viên ưu tú, rà soát hồ sơ giới thiệu nguồn phát triển Đảng.',party_admitted:k%3,party_official:k%2,highlight_activity:'Hoạt động nổi bật: ra quân ngày cuối tuần tình nguyện, thu hút đông đảo đoàn viên tham gia.',pros:'Đoàn viên tích cực, BCH chủ động tham mưu.',cons:'Một số hoạt động còn thiếu minh chứng định lượng.',plan_next:'Tiếp tục bám sát chỉ tiêu năm, tăng cường hoạt động tình nguyện và phát triển Đảng.'}};
+    });
+  });
+  return db;
+}
+
+let DB=initDB();
+function migrateDB(){
+  let chg=false;
+  if(!DB.settings){DB.settings={deadlineDay:10,isLocked:false,allowOverride:{},sessionTimeout:45};chg=true}
+  if(!DB.settings.allowOverride){DB.settings.allowOverride={};chg=true}
+  if(!DB.reportSections){DB.reportSections=DEFAULT_REPORT_SECTIONS;chg=true}
+  if(!DB.adhocSections){DB.adhocSections=DEFAULT_ADHOC_SECTIONS;chg=true}
+  if(!Array.isArray(DB.indicators)||DB.indicators.length<39){DB.indicators=INDICATORS_2026;chg=true}
+  if(!DB.adhocReports){DB.adhocReports={};chg=true}
+  if(!DB.tasks){DB.tasks={};chg=true}
+  if(!DB.taskProgress){DB.taskProgress={};chg=true}
+  if(!DB.audit){DB.audit=[];chg=true}
+  // Migrate old reports that don't have files field
+  Object.values(DB.reports||{}).forEach(r=>{if(!r.files)r.files=[]});
+  Object.values(DB.adhocReports||{}).forEach(a=>{if(!a.files)a.files=[]});
+  Object.values(DB.taskProgress||{}).forEach(p=>{if(!p.files)p.files=[]});
+  if(chg)try{localStorage.setItem(STORAGE_KEY,JSON.stringify(DB))}catch(e){}
+}
+migrateDB();
+const save=()=>{try{localStorage.setItem(STORAGE_KEY,JSON.stringify(DB))}catch(e){console.warn('localStorage full – consider clearing old data');}};
+function addAudit(action,user,details={},sev='info'){
+  DB.audit=[{id:xid('log'),ts:new Date().toLocaleString('vi-VN'),action,user:user?.name||user?.id||'system',unitId:user?.id||'system',details,sev},...(DB.audit||[])].slice(0,500);
+  save();
+}
+
+/* ═══════════════════ ATOM UI ═══════════════════ */
+const Badge=({children,bg='#eef2ff',color='#4338ca'})=>
+  <span style={{background:bg,color,padding:'3px 9px',borderRadius:999,fontSize:11,fontWeight:900,whiteSpace:'nowrap'}}>{children}</span>;
+
+const Btn=({children,onClick,kind='primary',disabled=false,style:sx={}})=>{
+  const map={primary:['linear-gradient(135deg,#4f46e5,#7c3aed)','#fff','0 3px 10px rgba(79,70,229,.3)'],soft:['#f1f5f9','#334155','none'],danger:['#fee2e2','#b91c1c','none'],ok:['#dcfce7','#166534','none'],warn:['#fef3c7','#92400e','none']};
+  const[bg,c,sh]=map[kind]||map.primary;
+  return <button onClick={onClick} disabled={disabled} style={{border:'none',borderRadius:11,padding:'9px 14px',background:bg,color:c,fontWeight:900,fontSize:13,opacity:disabled?.55:1,boxShadow:sh,transition:'opacity .15s',...sx}}>{children}</button>
+};
+
+const Card=({children,style:sx={}})=>
+  <div style={{background:'#fff',border:'1px solid #e8ecf0',borderRadius:18,boxShadow:'0 1px 10px rgba(15,23,42,.06)',...sx}}>{children}</div>;
+
+const Stat=({label,value,sub,color='#4f46e5',icon})=>
+  <Card style={{padding:18}}>
+    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10}}>
+      <span style={{fontSize:10,fontWeight:900,color:'#64748b',letterSpacing:1,textTransform:'uppercase'}}>{label}</span>
+      {icon&&<span style={{fontSize:20}}>{icon}</span>}
+    </div>
+    <div style={{fontSize:30,fontWeight:1000,color,marginBottom:4}}>{value}</div>
+    {sub&&<div style={{fontSize:12,color:'#64748b',fontWeight:700}}>{sub}</div>}
+  </Card>;
+
+const Field=({field,value,onChange})=>{
+  const base={width:'100%',border:'2px solid #e2e8f0',background:'#f8fafc',borderRadius:11,padding:'10px 12px',outline:'none',fontSize:13,fontWeight:650,color:'#0f172a',transition:'border-color .15s'};
+  const focus=e=>e.target.style.borderColor='#6366f1';
+  const blur=e=>e.target.style.borderColor='#e2e8f0';
+  return(
+    <div style={{marginBottom:13}}>
+      <label style={{display:'block',fontSize:10,fontWeight:950,color:'#64748b',letterSpacing:.6,textTransform:'uppercase',marginBottom:6}}>{field.label}{field.required&&<span style={{color:'#ef4444'}}> *</span>}</label>
+      {field.type==='textarea'
+        ?<textarea rows={4} value={value||''} onChange={e=>onChange(e.target.value)} onFocus={focus} onBlur={blur} style={{...base,lineHeight:1.65,fontWeight:500}}/>
+        :field.type==='select'
+          ?<select value={value||''} onChange={e=>onChange(e.target.value)} style={base}>
+              <option value="">-- Chọn --</option>
+              {(field.options||[]).map(o=><option key={o} value={o}>{o}</option>)}
+            </select>
+          :<input type={field.type==='number'?'number':'text'} value={value||''} min="0" onChange={e=>onChange(e.target.value)} onFocus={focus} onBlur={blur} style={{...base,fontWeight:field.type==='number'?900:650}}/>
+      }
+    </div>
+  );
+};
+
+function Toasts({list}){
+  return(
+    <div className="no-print" style={{position:'fixed',right:20,bottom:20,zIndex:9999,display:'grid',gap:8,maxWidth:340}}>
+      {list.map(t=>(
+        <div key={t.id} className="fadeUp" style={{padding:'12px 16px',borderRadius:13,background:t.type==='error'?'#fee2e2':t.type==='warn'?'#fef3c7':'#dcfce7',color:t.type==='error'?'#991b1b':t.type==='warn'?'#92400e':'#166534',fontWeight:850,boxShadow:'0 8px 24px rgba(15,23,42,.15)',fontSize:13}}>
+          {t.type==='error'?'✕ ':t.type==='warn'?'⚠ ':'✓ '}{t.msg}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DynamicForm({sections,initial={},onSubmit,submitText='Lưu',locked=false,withFiles=false,initialFiles=[]}){
+  const [data,setData]=useState(initial);
+  const [files,setFiles]=useState(initialFiles);
+  const [err,setErr]=useState('');
+  const required=sections.flatMap(s=>s.fields.filter(f=>f.required));
+  const filled=required.filter(f=>String(data[f.id]||'').trim()).length;
+  const pct=Math.round(filled/Math.max(required.length,1)*100);
+  const pctColor=pct>=100?'#059669':pct>=60?'#d97706':'#dc2626';
+  return(
+    <div>
+      <div style={{background:'#f8fafc',border:'1px solid #e2e8f0',borderRadius:13,padding:14,marginBottom:18}}>
+        <div style={{display:'flex',justifyContent:'space-between',fontSize:12,fontWeight:900,color:'#64748b',marginBottom:7}}>
+          <span>Trường bắt buộc đã điền</span><span style={{color:pctColor}}>{filled}/{required.length} ({pct}%)</span>
+        </div>
+        <div style={{height:8,background:'#e2e8f0',borderRadius:99,overflow:'hidden'}}>
+          <div style={{height:'100%',width:`${pct}%`,background:pctColor,transition:'width .4s'}}/>
+        </div>
+        {err&&<p style={{marginTop:10,color:'#b91c1c',fontWeight:800,fontSize:12}}>{err}</p>}
+      </div>
+      {sections.map(sec=>(
+        <section key={sec.id} style={{marginBottom:22}}>
+          <h3 style={{fontSize:14,fontWeight:1000,textTransform:'uppercase',letterSpacing:.4,borderLeft:`5px solid ${sec.color}`,paddingLeft:10,marginBottom:13}}>{sec.title}</h3>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(220px,1fr))',gap:10}}>
+            {sec.fields.map(f=><Field key={f.id} field={f} value={data[f.id]} onChange={v=>setData(d=>({...d,[f.id]:v}))}/>)}
+          </div>
+        </section>
+      ))}
+      {withFiles&&(
+        <FileUploader files={files} onChange={setFiles} label="Đính kèm minh chứng, hình ảnh, văn bản (PDF, Word, Excel, JPG…)"/>
+      )}
+      <Btn disabled={locked} onClick={()=>{
+        const miss=required.filter(f=>!String(data[f.id]||'').trim());
+        if(miss.length){setErr('Còn thiếu trường bắt buộc: '+miss.map(f=>f.label).join(', '));return}
+        setErr('');onSubmit(data,files);
+      }}>{submitText}</Btn>
+    </div>
+  );
+}
+
+/* ═══════════════════ LOGIN ═══════════════════ */
+function Login({units,passwords,onLogin,toast}){
+  const [uid_,setUid]=useState('admin');
+  const [pw,setPw]=useState('');
+  const list=Object.values(units).sort((a,b)=>a.type.localeCompare(b.type)||a.name.localeCompare(b.name,'vi'));
+  function doLogin(){
+    if(pw===(passwords[uid_]||'123456'))onLogin(units[uid_]);
+    else toast('error','Sai mã PIN. Vui lòng kiểm tra lại.');
+  }
+  return(
+    <div style={{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',background:'linear-gradient(145deg,#0f172a,#1e1b4b)',padding:20}}>
+      <Card style={{width:'100%',maxWidth:440,padding:36,background:'rgba(255,255,255,.06)',border:'1px solid rgba(255,255,255,.1)',color:'#fff'}}>
+        <div style={{textAlign:'center',marginBottom:28}}>
+          <div style={{fontSize:48,marginBottom:10}}>⚡</div>
+          <h1 style={{fontSize:24,fontWeight:1000,letterSpacing:-.5}}>CỔNG BÁO CÁO ĐOÀN</h1>
+          <p style={{color:'rgba(255,255,255,.4)',fontSize:10,fontWeight:900,letterSpacing:3}}>v{APP_VERSION} · BÁO CÁO · CHỈ TIÊU · GIAO VIỆC</p>
+        </div>
+        <label style={{fontSize:11,fontWeight:900,color:'rgba(255,255,255,.5)'}}>Đơn vị</label>
+        <select value={uid_} onChange={e=>setUid(e.target.value)} style={{width:'100%',margin:'7px 0 16px',padding:13,borderRadius:12,border:'1px solid rgba(255,255,255,.14)',background:'rgba(0,0,0,.3)',color:'#fff',fontWeight:800,fontSize:14}}>
+          {list.map(u=><option key={u.id} value={u.id}>{u.type==='admin'?'👑 ':'👤 '}{u.name}</option>)}
+        </select>
+        <label style={{fontSize:11,fontWeight:900,color:'rgba(255,255,255,.5)'}}>Mã PIN</label>
+        <input type="password" value={pw} onChange={e=>setPw(e.target.value)} onKeyDown={e=>e.key==='Enter'&&doLogin()} placeholder="Nhập mã PIN…"
+          style={{width:'100%',margin:'7px 0 18px',padding:'14px',borderRadius:12,border:'1px solid rgba(255,255,255,.14)',background:'rgba(0,0,0,.3)',color:'#fff',fontSize:20,fontWeight:900,textAlign:'center',letterSpacing:8}}/>
+        <Btn onClick={doLogin} style={{width:'100%',padding:15}}>Đăng nhập →</Btn>
+        <p style={{marginTop:14,fontSize:11,color:'rgba(255,255,255,.3)',lineHeight:1.7}}>Mặc định: admin / admin@2026 · Chi đoàn / 123456. Triển khai thực tế cần thay bằng backend xác thực an toàn.</p>
+      </Card>
+    </div>
+  );
+}
+
+/* ═══════════════════ DASHBOARD ═══════════════════ */
+function Dashboard({profile,db,setTab}){
+  const isAdmin=profile.type==='admin';
+  const units=Object.values(db.units).filter(u=>u.type==='unit');
+  const reps=Object.values(db.reports).filter(r=>r.month===CURRENT_MONTH);
+  const adhocs=Object.values(db.adhocReports||{}).filter(r=>r.month===CURRENT_MONTH);
+  const tasks=Object.values(db.tasks||{});
+  const myRep=db.reports[`${profile.id}_${CURRENT_MONTH}`];
+  const dueTasks=tasks.filter(t=>overdue(t.deadline)&&(t.assignedTo||[]).some(u=>!['submitted','reviewed'].includes((db.taskProgress||{})[`${t.id}_${u}`]?.status)));
+  const waitScore=Object.values(db.taskProgress||{}).filter(p=>p.status==='submitted').length;
+  return(
+    <main style={{padding:28,maxWidth:1400,margin:'0 auto',width:'100%'}}>
+      <h2 style={{fontSize:22,fontWeight:1000,marginBottom:4}}>{isAdmin?'📊 Bảng điều khiển tổng quan':`👋 Xin chào, ${profile.name}`}</h2>
+      <p style={{fontSize:13,color:'#64748b',fontWeight:700,marginBottom:22}}>{fmtMonth(CURRENT_MONTH)} · Hệ thống báo cáo định kỳ · đột xuất · chỉ tiêu năm · giao việc</p>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(165px,1fr))',gap:13,marginBottom:22}}>
+        {isAdmin
+          ?<><Stat icon="📋" label="Báo cáo tháng" value={`${reps.length}/${units.length}`} sub="đã nộp"/><Stat icon="🚨" label="Báo cáo đột xuất" value={adhocs.length} color="#dc2626" sub="phát sinh tháng này"/><Stat icon="⏰" label="Nhiệm vụ quá hạn" value={dueTasks.length} color="#ef4444"/><Stat icon="⭐" label="Chờ chấm điểm" value={waitScore} color="#d97706"/><Stat icon="👥" label="Tổng đoàn viên" value={reps.reduce((a,r)=>a+toN(r.data?.total_members),0)} color="#059669"/><Stat icon="🎯" label="Chỉ tiêu năm" value={(db.indicators||[]).filter(i=>i.active).length} color="#7c3aed" sub="đang theo dõi"/></>
+          :<><Stat icon="📋" label="Báo cáo tháng" value={myRep?'Đã nộp':'Chưa nộp'} color={myRep?'#059669':'#dc2626'} sub={myRep?.submittedAt}/><Stat icon="📌" label="Công việc được giao" value={tasks.filter(t=>t.assignedTo?.includes(profile.id)).length}/><Stat icon="🚨" label="Báo cáo đột xuất" value={adhocs.filter(a=>a.unitId===profile.id).length} color="#dc2626" sub="tháng này"/><Stat icon="👥" label="Tổng đoàn viên" value={myRep?.data?.total_members||'—'} color="#059669"/></>
+        }
+      </div>
+      <Card style={{padding:22}}>
+        <h3 style={{fontSize:16,fontWeight:1000,marginBottom:14}}>⚡ Việc cần xử lý</h3>
+        <div style={{display:'grid',gap:9}}>
+          {isAdmin
+            ?[['📋 Theo dõi chi đoàn chưa nộp báo cáo định kỳ',units.length-reps.length,'monitoring'],['🚨 Rà soát báo cáo đột xuất phát sinh trong tháng',adhocs.length,'adhoc'],['🎯 Cập nhật / bổ sung bảng chỉ tiêu công tác năm',(db.indicators||[]).length,'indicators'],['📌 Tạo giao việc tự động từ chỉ tiêu năm',(db.indicators||[]).filter(i=>i.autoTask).length,'indicators'],['⭐ Chấm điểm công việc đã nộp báo cáo',waitScore,'taskboard']].map(([txt,val,t])=>(
+                <button key={t} onClick={()=>setTab(t)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'13px 16px',border:'1px solid #eef2f7',background:'#f8fafc',borderRadius:12,fontWeight:850,fontSize:13,transition:'background .15s'}}
+                  onMouseEnter={e=>e.currentTarget.style.background='#eff6ff'} onMouseLeave={e=>e.currentTarget.style.background='#f8fafc'}>
+                  <span>{txt}</span><Badge>{val}</Badge>
+                </button>
+              ))
+            :[['📝 Nộp / cập nhật báo cáo định kỳ tháng này',myRep?'Cập nhật':'Cần nộp','report'],['🚨 Báo cáo công việc phát sinh trong tháng',adhocs.filter(a=>a.unitId===profile.id).length,'adhoc'],['📌 Xem và cập nhật công việc được giao',tasks.filter(t=>t.assignedTo?.includes(profile.id)).length,'taskboard']].map(([txt,val,t])=>(
+                <button key={t} onClick={()=>setTab(t)} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'13px 16px',border:'1px solid #eef2f7',background:'#f8fafc',borderRadius:12,fontWeight:850,fontSize:13,transition:'background .15s'}}
+                  onMouseEnter={e=>e.currentTarget.style.background='#eff6ff'} onMouseLeave={e=>e.currentTarget.style.background='#f8fafc'}>
+                  <span>{txt}</span><Badge>{val}</Badge>
+                </button>
+              ))
+          }
+        </div>
+      </Card>
+    </main>
+  );
+}
+
+/* ═══════════════════ REPORT FORM ═══════════════════ */
+function ReportForm({profile,db,refresh,toast}){
+  const key=`${profile.id}_${CURRENT_MONTH}`;
+  const ex=db.reports[key];
+  const locked=db.settings.isLocked||((new Date().getDate()>db.settings.deadlineDay)&&!db.settings.allowOverride?.[profile.id]);
+  function save_(data,files){
+    DB.reports[key]={id:key,unitId:profile.id,unitName:profile.name,month:CURRENT_MONTH,status:'submitted',submittedAt:today(),version:(ex?.version||0)+1,data,files:files||[]};
+    save();addAudit('REPORT_SUBMIT',profile,{month:CURRENT_MONTH},'success');refresh();toast('success','Đã lưu báo cáo định kỳ');
+  }
+  return(
+    <main style={{padding:28,maxWidth:980,margin:'0 auto',width:'100%'}}>
+      <h2 style={{fontSize:21,fontWeight:1000}}>📝 Báo cáo định kỳ {fmtMonth(CURRENT_MONTH)}</h2>
+      <p style={{fontSize:13,color:'#64748b',fontWeight:700,margin:'5px 0 18px'}}>{profile.name}{ex?` · đã nộp ${ex.submittedAt}, phiên bản ${ex.version}`:''}</p>
+      {locked&&<Card style={{padding:14,marginBottom:16,background:'#fff7ed',border:'1px solid #fcd34d',color:'#9a3412',fontWeight:800}}>🔒 Hệ thống đang khóa hoặc đã quá hạn. Quản trị viên có thể mở quyền bổ sung.</Card>}
+      <Card style={{padding:24}}>
+        <DynamicForm sections={db.reportSections} initial={ex?.data||{}} initialFiles={ex?.files||[]} locked={locked} submitText={ex?'Cập nhật báo cáo':'Nộp báo cáo'} withFiles onSubmit={save_}/>
+      </Card>
+    </main>
+  );
+}
+
+/* ═══════════════════ ADHOC REPORT ═══════════════════ */
+function AdhocTab({profile,db,refresh,toast}){
+  const isAdmin=profile.type==='admin';
+  const [mode,setMode]=useState('list');
+  const [edit,setEdit]=useState(null);
+  const [selUnit,setSelUnit]=useState('');
+  const units=Object.values(db.units).filter(u=>u.type==='unit');
+  const rows=Object.values(db.adhocReports||{}).filter(r=>isAdmin||r.unitId===profile.id).sort((a,b)=>b.createdTs-a.createdTs);
+
+  function saveAdhoc(data,files){
+    const id=edit?.id||xid('adhoc');
+    const unitId=isAdmin?(selUnit||edit?.unitId||units[0]?.id):profile.id;
+    DB.adhocReports[id]={id,unitId,unitName:DB.units[unitId]?.name||unitId,month:CURRENT_MONTH,data,files:files||[],status:'submitted',createdAt:today(),createdTs:Date.now(),updatedAt:today()};
+    save();refresh();addAudit('ADHOC_SAVE',profile,{id,unitId},'success');
+    toast('success','Đã lưu báo cáo đột xuất');setMode('list');setEdit(null);
+  }
+
+  const urgencyBadge=v=>v==='Khẩn'?{bg:'#fee2e2',c:'#991b1b'}:v==='Quan trọng'?{bg:'#fef3c7',c:'#92400e'}:{bg:'#eef2ff',c:'#4338ca'};
+
+  return(
+    <main style={{padding:28,maxWidth:1250,margin:'0 auto',width:'100%'}}>
+      <div style={{display:'flex',justifyContent:'space-between',gap:12,alignItems:'center',marginBottom:18,flexWrap:'wrap'}}>
+        <div>
+          <h2 style={{fontSize:21,fontWeight:1000}}>🚨 Báo cáo đột xuất</h2>
+          <p style={{fontSize:13,color:'#64748b',fontWeight:700}}>Theo dõi công việc phát sinh trong tháng của từng chi đoàn · Có thể đính kèm file minh chứng</p>
+        </div>
+        <Btn onClick={()=>{setEdit(null);setSelUnit(units[0]?.id||'');setMode(mode==='form'?'list':'form')}}>{mode==='form'?'Quay lại danh sách':'➕ Thêm báo cáo đột xuất'}</Btn>
+      </div>
+
+      {mode==='form'&&(
+        <Card style={{padding:24,marginBottom:18}}>
+          {isAdmin&&(
+            <div style={{marginBottom:16}}>
+              <label style={{fontSize:10,fontWeight:950,color:'#64748b',textTransform:'uppercase',display:'block',marginBottom:7}}>Chi đoàn báo cáo *</label>
+              <select value={selUnit||edit?.unitId||units[0]?.id||''} onChange={e=>setSelUnit(e.target.value)}
+                style={{border:'2px solid #e2e8f0',borderRadius:11,padding:'10px 14px',fontWeight:800,fontSize:14,width:'100%',maxWidth:360}}>
+                {units.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+            </div>
+          )}
+          <DynamicForm sections={db.adhocSections} initial={edit?.data||{urgency:'Thường',start_date:today()}} initialFiles={edit?.files||[]} withFiles
+            submitText={edit?'Cập nhật báo cáo đột xuất':'Gửi báo cáo đột xuất'} onSubmit={(data,files)=>saveAdhoc(data,files)}/>
+        </Card>
+      )}
+
+      {mode==='list'&&(
+        <Card style={{overflow:'hidden'}}>
+          <div style={{overflowX:'auto'}}>
+            <table style={{width:'100%',borderCollapse:'collapse',minWidth:950}}>
+              <thead>
+                <tr style={{background:'#f8fafc',borderBottom:'2px solid #eef2f7'}}>
+                  {['Chi đoàn','Tên công việc phát sinh','Mức độ','Ngày tạo / Hạn','Kết quả','Tài liệu','Thao tác'].map(h=>(
+                    <th key={h} style={{padding:12,textAlign:'left',fontSize:10,textTransform:'uppercase',color:'#64748b',fontWeight:900,whiteSpace:'nowrap'}}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(r=>{
+                  const{bg,c}=urgencyBadge(r.data?.urgency);
+                  return(
+                    <tr key={r.id} style={{borderBottom:'1px solid #f1f5f9',verticalAlign:'top'}}
+                      onMouseEnter={e=>e.currentTarget.style.background='#fafbff'}
+                      onMouseLeave={e=>e.currentTarget.style.background=''}>
+                      <td style={{padding:12,fontWeight:900,fontSize:13}}>{r.unitName}</td>
+                      <td style={{padding:12,maxWidth:280}}>
+                        <b style={{fontSize:14}}>{r.data?.title}</b>
+                        <div style={{fontSize:12,color:'#64748b',lineHeight:1.5,marginTop:3}}>{safe(r.data?.content).slice(0,120)}</div>
+                      </td>
+                      <td style={{padding:12}}><Badge bg={bg} color={c}>{r.data?.urgency||'Thường'}</Badge></td>
+                      <td style={{padding:12,fontSize:12,color:'#64748b',whiteSpace:'nowrap',fontWeight:800}}>
+                        <div>{r.createdAt}</div>
+                        {r.data?.deadline&&<div style={{color:overdue(r.data.deadline)?'#dc2626':'#059669'}}>Hạn: {r.data.deadline}</div>}
+                      </td>
+                      <td style={{padding:12,fontSize:12,maxWidth:220,lineHeight:1.5}}>{safe(r.data?.result).slice(0,120)}</td>
+                      <td style={{padding:12}}>
+                        {(r.files||[]).length>0
+                          ?<div style={{display:'flex',flexDirection:'column',gap:4}}>
+                              {(r.files||[]).map((f,i)=>(
+                                <button key={i} onClick={()=>downloadFile(f)} style={{background:'#eff6ff',border:'none',borderRadius:7,padding:'4px 9px',fontSize:11,color:'#2563eb',fontWeight:800,textAlign:'left',display:'flex',alignItems:'center',gap:5,cursor:'pointer'}}>
+                                  {fileIcon(f.type)} {f.name.length>18?f.name.slice(0,18)+'…':f.name}
+                                </button>
+                              ))}
+                            </div>
+                          :<span style={{fontSize:11,color:'#cbd5e1'}}>Không có</span>
+                        }
+                      </td>
+                      <td style={{padding:12}}>
+                        <Btn kind="soft" onClick={()=>{setEdit(r);setSelUnit(r.unitId);setMode('form')}}>✏ Sửa</Btn>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {rows.length===0&&<div style={{padding:40,textAlign:'center',color:'#94a3b8',fontWeight:850}}>Chưa có báo cáo đột xuất nào trong tháng này.</div>}
+          </div>
+        </Card>
+      )}
+    </main>
+  );
+}
+
+/* ═══════════════════ INDICATORS ═══════════════════ */
+function IndicatorsTab({profile,db,refresh,toast}){
+  const [editing,setEditing]=useState(null);
+  const [query,setQuery]=useState('');
+  const indicators=(db.indicators||[]).filter(i=>i.year===CURRENT_YEAR||!i.year).sort((a,b)=>(a.id||'').localeCompare(b.id||''));
+  const filtered=query?indicators.filter(i=>`${i.group} ${i.name}`.toLowerCase().includes(query.toLowerCase())):indicators;
+  const totalPts=indicators.reduce((a,i)=>a+toN(i.points)+toN(i.bonusPoints),0);
+  const units=Object.values(db.units).filter(u=>u.type==='unit');
+  const empty={year:CURRENT_YEAR,group:'Khác',name:'',target:1,unit:'việc',points:0,bonusPoints:0,weight:1,autoTask:false,dueDay:25,active:true,evidence:'',scoring:''};
+
+  function saveInd(){
+    if(!editing.name)return toast('error','Vui lòng nhập nội dung chỉ tiêu');
+    const id=editing.id||xid('tc');
+    DB.indicators=[...(DB.indicators||[]).filter(i=>i.id!==id),{...editing,id,year:toN(editing.year||CURRENT_YEAR),target:toN(editing.target||0),points:toN(editing.points||0),bonusPoints:toN(editing.bonusPoints||0),weight:toN(editing.weight||1),dueDay:toN(editing.dueDay||25)}];
+    save();refresh();setEditing(null);toast('success','Đã lưu chỉ tiêu công tác năm');
+  }
+  function delInd(id){if(confirm('Xóa chỉ tiêu này?')){DB.indicators=(DB.indicators||[]).filter(i=>i.id!==id);save();refresh();toast('warn','Đã xóa chỉ tiêu');}}
+  function resetDefault(){
+    if(!confirm('Reset về 39 tiêu chí theo Bảng điểm thi đua năm 2026 (từ file PDF)? Chỉ tiêu tùy chỉnh khác năm vẫn giữ.'))return;
+    DB.indicators=[...(DB.indicators||[]).filter(i=>i.year!==CURRENT_YEAR),...INDICATORS_2026];
+    save();refresh();toast('success','Đã reset 39 tiêu chí theo file PDF năm 2026');
+  }
+  function makeTasks(month=CURRENT_MONTH){
+    const[mo,yr]=month.split('_');let cnt=0;
+    (DB.indicators||[]).filter(i=>i.active&&i.autoTask).forEach(ind=>{
+      const tid=`auto_${ind.id}_${month}`;if(DB.tasks?.[tid])return;
+      if(!DB.tasks)DB.tasks={};
+      const due=`${String(toN(ind.dueDay)||25).padStart(2,'0')}/${mo}/${yr}`;
+      DB.tasks[tid]={id:tid,title:ind.name.slice(0,80),description:`Thực hiện chỉ tiêu: ${ind.name}.\nYêu cầu minh chứng: ${ind.evidence||'Theo quy định'}.\nNguyên tắc chấm điểm: ${ind.scoring||'Theo bảng điểm'}.`,category:ind.group,priority:toN(ind.points)>=10?'urgent':toN(ind.weight)>=3?'high':'normal',indicatorId:ind.id,autoGenerated:true,assignedTo:units.map(u=>u.id),deadline:due,createdAt:today(),createdBy:'auto',maxScore:toN(ind.points)||100,weight:toN(ind.weight)||1};
+      cnt++;
+    });
+    save();refresh();addAudit('AUTO_TASK_CREATE',profile,{month,count:cnt},'success');toast('success',`Đã tạo ${cnt} nhiệm vụ tự động từ chỉ tiêu năm`);
+  }
+  function calcProgress(ind){
+    const reps=Object.values(db.reports||{}).filter(r=>(r.month||'').endsWith(`_${CURRENT_YEAR}`));
+    let v=0;
+    if(ind.id==='tc28')v=reps.reduce((a,r)=>a+toN(r.data?.party_admitted),0);
+    else if(ind.id==='tc36')v=reps.length+Object.values(db.adhocReports||{}).filter(a=>(a.month||'').endsWith(`_${CURRENT_YEAR}`)).length;
+    else v=Object.values(db.taskProgress||{}).filter(p=>(db.tasks||{})[p.taskId]?.indicatorId===ind.id&&['submitted','reviewed'].includes(p.status)).length;
+    const pct=Math.min(100,Math.round(v/Math.max(toN(ind.target),1)*100));
+    return{v,pct};
+  }
+
+  const groups=[...new Set(filtered.map(i=>i.group))];
+  return(
+    <main style={{padding:28,maxWidth:1500,margin:'0 auto',width:'100%'}}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:18,gap:12,flexWrap:'wrap'}}>
+        <div>
+          <h2 style={{fontSize:21,fontWeight:1000}}>🎯 Bảng điểm thi đua công tác Đoàn {CURRENT_YEAR}</h2>
+          <p style={{fontSize:13,color:'#64748b',fontWeight:700}}>39 tiêu chí · Tổng điểm: <b style={{color:'#4f46e5'}}>{totalPts}</b> điểm · Ban hành kèm Quyết định số 19-QĐ/BTN ngày 06/4/2026</p>
+        </div>
+        <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+          <Btn kind="soft" onClick={()=>setEditing(empty)}>➕ Thêm chỉ tiêu</Btn>
+          <Btn kind="warn" onClick={resetDefault}>↺ Reset theo PDF</Btn>
+          <Btn onClick={()=>makeTasks(CURRENT_MONTH)}>⚙️ Tạo giao việc tháng này</Btn>
+        </div>
+      </div>
+      <Card style={{padding:13,marginBottom:14}}>
+        <input value={query} onChange={e=>setQuery(e.target.value)} placeholder="🔎 Tìm theo nhóm hoặc nội dung tiêu chí…"
+          style={{width:'100%',padding:11,border:'2px solid #e2e8f0',borderRadius:10,fontWeight:750,fontSize:13}}/>
+      </Card>
+
+      {editing&&(
+        <Card style={{padding:24,marginBottom:18,border:'2px solid #c7d2fe'}}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}}>
+            <h3 style={{fontWeight:1000,fontSize:16}}>{editing.id&&editing.id!==xid('tc')?'✏ Sửa chỉ tiêu':'➕ Thêm chỉ tiêu mới'}</h3>
+            <Btn kind="soft" onClick={()=>setEditing(null)}>✕ Hủy</Btn>
+          </div>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))',gap:12,marginBottom:12}}>
+            {[{id:'year',l:'Năm',t:'number'},{id:'group',l:'Nhóm chỉ tiêu',t:'text'},{id:'target',l:'Mức chỉ tiêu',t:'number'},{id:'unit',l:'Đơn vị tính',t:'text'},{id:'points',l:'Điểm tối đa',t:'number'},{id:'bonusPoints',l:'Điểm cộng',t:'number'},{id:'weight',l:'Trọng số',t:'number'},{id:'dueDay',l:'Hạn ngày trong tháng',t:'number'}].map(f=>(
+              <Field key={f.id} field={{label:f.l,type:f.t}} value={editing[f.id]} onChange={v=>setEditing({...editing,[f.id]:v})}/>
+            ))}
+            <div style={{display:'flex',gap:16,flexWrap:'wrap',alignItems:'center',paddingTop:10}}>
+              <label style={{display:'flex',gap:8,alignItems:'center',fontWeight:850,cursor:'pointer'}}><input type="checkbox" checked={!!editing.autoTask} onChange={e=>setEditing({...editing,autoTask:e.target.checked})}/> Tự giao việc</label>
+              <label style={{display:'flex',gap:8,alignItems:'center',fontWeight:850,cursor:'pointer'}}><input type="checkbox" checked={editing.active!==false} onChange={e=>setEditing({...editing,active:e.target.checked})}/> Đang áp dụng</label>
+            </div>
+          </div>
+          <Field field={{label:'Nội dung, điều kiện đánh giá *',type:'textarea'}} value={editing.name} onChange={v=>setEditing({...editing,name:v})}/>
+          <Field field={{label:'Yêu cầu minh chứng',type:'textarea'}} value={editing.evidence} onChange={v=>setEditing({...editing,evidence:v})}/>
+          <Field field={{label:'Nguyên tắc chấm điểm',type:'textarea'}} value={editing.scoring} onChange={v=>setEditing({...editing,scoring:v})}/>
+          <Btn onClick={saveInd}>💾 Lưu chỉ tiêu</Btn>
+        </Card>
+      )}
+
+      {groups.map(g=>{
+        const gInds=filtered.filter(i=>i.group===g);
+        const gPts=gInds.reduce((a,i)=>a+toN(i.points)+toN(i.bonusPoints),0);
+        return(
+          <div key={g} style={{marginBottom:22}}>
+            <div style={{display:'flex',alignItems:'center',gap:12,marginBottom:10}}>
+              <h3 style={{fontWeight:1000,fontSize:15,color:'#0f172a'}}>{g}</h3>
+              <Badge bg="#ede9fe" color="#5b21b6">{gPts} điểm</Badge>
+              <Badge bg="#f1f5f9" color="#64748b">{gInds.length} tiêu chí</Badge>
+            </div>
+            <Card style={{overflow:'hidden'}}>
+              <div style={{overflowX:'auto'}}>
+                <table style={{width:'100%',borderCollapse:'collapse',minWidth:1200}}>
+                  <thead>
+                    <tr style={{background:'#f8fafc',borderBottom:'2px solid #eef2f7'}}>
+                      {['Mã','Nội dung, điều kiện đánh giá','Điểm','Mức năm','Đã đạt','%','Minh chứng','Nguyên tắc chấm điểm','Tự giao','Thao tác'].map(h=>(
+                        <th key={h} style={{padding:10,textAlign:'left',fontSize:10,textTransform:'uppercase',color:'#64748b',whiteSpace:'nowrap',fontWeight:900}}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {gInds.map(ind=>{
+                      const{v,pct}=calcProgress(ind);
+                      const pColor=pct>=90?'#059669':pct>=60?'#d97706':'#dc2626';
+                      return(
+                        <tr key={ind.id} style={{borderBottom:'1px solid #f1f5f9',verticalAlign:'top'}}>
+                          <td style={{padding:10,fontWeight:900,fontSize:11,color:'#6366f1'}}>{ind.id}</td>
+                          <td style={{padding:10,minWidth:300,lineHeight:1.5,fontWeight:750,fontSize:13}}>{ind.name}</td>
+                          <td style={{padding:10,fontWeight:1000,color:'#4f46e5',whiteSpace:'nowrap'}}>{ind.points}{ind.bonusPoints?<span style={{color:'#059669'}}>+{ind.bonusPoints}</span>:''}</td>
+                          <td style={{padding:10,whiteSpace:'nowrap',fontWeight:800}}>{ind.target} {ind.unit}</td>
+                          <td style={{padding:10,fontWeight:900}}>{v}</td>
+                          <td style={{padding:10,minWidth:120}}>
+                            <div style={{display:'flex',alignItems:'center',gap:7}}>
+                              <div style={{flex:1,height:7,background:'#f1f5f9',borderRadius:99,overflow:'hidden'}}><div style={{height:'100%',width:`${pct}%`,background:pColor,transition:'width .5s'}}/></div>
+                              <span style={{fontSize:11,fontWeight:900,color:pColor,flexShrink:0}}>{pct}%</span>
+                            </div>
+                          </td>
+                          <td style={{padding:10,fontSize:12,maxWidth:200,lineHeight:1.45,color:'#374151'}}>{ind.evidence||'—'}</td>
+                          <td style={{padding:10,fontSize:12,maxWidth:200,lineHeight:1.45,color:'#374151'}}>{ind.scoring||'—'}</td>
+                          <td style={{padding:10}}>{ind.autoTask?<Badge bg="#dcfce7" color="#166534">Có</Badge>:<Badge bg="#f1f5f9" color="#64748b">Không</Badge>}</td>
+                          <td style={{padding:10}}>
+                            <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
+                              <Btn kind="soft" style={{padding:'5px 9px',fontSize:11}} onClick={()=>setEditing(ind)}>✏</Btn>
+                              <Btn kind="danger" style={{padding:'5px 9px',fontSize:11}} onClick={()=>delInd(ind.id)}>🗑</Btn>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </div>
+        );
+      })}
+    </main>
+  );
+}
+
+/* ═══════════════════ TASK BOARD ═══════════════════ */
+function TaskBoard({profile,db,refresh,toast}){
+  const isAdmin=profile.type==='admin';
+  const units=Object.values(db.units).filter(u=>u.type==='unit');
+  const tasks=Object.values(db.tasks||{}).sort((a,b)=>(overdue(b.deadline)?1:0)-(overdue(a.deadline)?1:0));
+  const rows=isAdmin?tasks:tasks.filter(t=>t.assignedTo?.includes(profile.id));
+  const [form,setForm]=useState(null);
+  const [progModal,setProgModal]=useState(null);
+  const [viewFiles,setViewFiles]=useState(null);
+
+  function createTask(){
+    if(!form.title)return toast('error','Nhập tên công việc');
+    const id=xid('task');
+    if(!DB.tasks)DB.tasks={};
+    DB.tasks[id]={...form,id,assignedTo:form.assignedTo?.length?form.assignedTo:units.map(u=>u.id),createdAt:today(),createdBy:profile.id,maxScore:100,weight:toN(form.weight||1)};
+    save();refresh();setForm(null);toast('success','Đã tạo và giao công việc');
+  }
+
+  function saveProgress(data,files){
+    const key=`${progModal.task.id}_${profile.id}`;
+    if(!DB.taskProgress)DB.taskProgress={};
+    const ex=DB.taskProgress[key]||{};
+    DB.taskProgress[key]={...ex,id:key,taskId:progModal.task.id,unitId:profile.id,unitName:profile.name,status:progModal.status,progress:toN(progModal.progress||0),note:progModal.note,files:files||[],updatedAt:today(),submittedAt:progModal.status==='submitted'?today():ex.submittedAt};
+    save();refresh();setProgModal(null);toast('success','Đã cập nhật tiến độ');
+  }
+
+  function scoreTask(task,unitId,scoreVal){
+    const key=`${task.id}_${unitId}`;
+    if(!DB.taskProgress)DB.taskProgress={};
+    DB.taskProgress[key]={...(DB.taskProgress[key]||{id:key,taskId:task.id,unitId}),status:'reviewed',score:toN(scoreVal),feedback:'Đã đánh giá',updatedAt:today()};
+    save();refresh();toast('success','Đã chấm điểm');
+  }
+
+  const pColor=p=>`${p===100?'#059669':p>50?'#4f46e5':'#f59e0b'}`;
+  const stMap={assigned:{l:'Đã giao',bg:'#f1f5f9',c:'#64748b'},inprogress:{l:'Đang thực hiện',bg:'#fef3c7',c:'#92400e'},submitted:{l:'Đã nộp BC',bg:'#dcfce7',c:'#166534'},reviewed:{l:'Đã đánh giá',bg:'#ede9fe',c:'#5b21b6'}};
+
+  return(
+    <main style={{padding:28,maxWidth:1400,margin:'0 auto',width:'100%'}}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:18,gap:12}}>
+        <div>
+          <h2 style={{fontSize:21,fontWeight:1000}}>{isAdmin?'📌 Quản lý giao việc':'📌 Công việc được giao'}</h2>
+          <p style={{fontSize:13,color:'#64748b',fontWeight:700}}>Theo dõi tiến độ, đính kèm file minh chứng và chấm điểm từng chi đoàn.</p>
+        </div>
+        {isAdmin&&<Btn onClick={()=>setForm({title:'',description:'',category:'Công tác Đoàn',priority:'normal',deadline:'',assignedTo:units.map(u=>u.id),weight:1})}>➕ Tạo việc</Btn>}
+      </div>
+
+      {form&&(
+        <Card style={{padding:22,marginBottom:20}}>
+          <h3 style={{fontWeight:1000,marginBottom:14}}>Tạo công việc mới</h3>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(210px,1fr))',gap:12}}>
+            <Field field={{label:'Tên công việc *',type:'text'}} value={form.title} onChange={v=>setForm({...form,title:v})}/>
+            <Field field={{label:'Danh mục',type:'text'}} value={form.category} onChange={v=>setForm({...form,category:v})}/>
+            <Field field={{label:'Hạn hoàn thành (dd/mm/yyyy)',type:'text'}} value={form.deadline} onChange={v=>setForm({...form,deadline:v})}/>
+            <Field field={{label:'Mức ưu tiên',type:'select',options:['normal','high','urgent']}} value={form.priority} onChange={v=>setForm({...form,priority:v})}/>
+            <Field field={{label:'Trọng số',type:'number'}} value={form.weight} onChange={v=>setForm({...form,weight:v})}/>
+          </div>
+          <Field field={{label:'Mô tả yêu cầu chi tiết',type:'textarea'}} value={form.description} onChange={v=>setForm({...form,description:v})}/>
+          <div style={{marginBottom:14}}>
+            <label style={{fontSize:10,fontWeight:950,color:'#64748b',textTransform:'uppercase',display:'block',marginBottom:9}}>Giao cho chi đoàn</label>
+            <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+              {units.map(u=>(
+                <label key={u.id} style={{display:'flex',alignItems:'center',gap:7,padding:'8px 13px',borderRadius:99,background:form.assignedTo?.includes(u.id)?'#eef2ff':'#f8fafc',border:`1px solid ${form.assignedTo?.includes(u.id)?'#6366f1':'#e2e8f0'}`,cursor:'pointer',fontWeight:800,fontSize:12,transition:'all .15s'}}>
+                  <input type="checkbox" checked={form.assignedTo?.includes(u.id)||false} onChange={e=>setForm({...form,assignedTo:e.target.checked?[...(form.assignedTo||[]),u.id]:(form.assignedTo||[]).filter(x=>x!==u.id)})}/>
+                  {u.name}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div style={{display:'flex',gap:8}}>
+            <Btn onClick={createTask}>✓ Tạo & Giao việc</Btn>
+            <Btn kind="soft" onClick={()=>setForm(null)}>Hủy</Btn>
+          </div>
+        </Card>
+      )}
+
+      <div style={{display:'grid',gap:16}}>
+        {rows.map(t=>{
+          const assigned=t.assignedTo||[];
+          const progs=assigned.map(u=>({uid:u,p:(db.taskProgress||{})[`${t.id}_${u}`]||null}));
+          const done=progs.filter(({p})=>['submitted','reviewed'].includes(p?.status)).length;
+          const avgProg=assigned.length?Math.round(progs.reduce((a,{p})=>a+(p?.progress||0),0)/assigned.length):0;
+          const myP=(db.taskProgress||{})[`${t.id}_${profile.id}`];
+          const isLate=overdue(t.deadline)&&done<assigned.length;
+          return(
+            <Card key={t.id} style={{padding:22,borderLeft:`5px solid ${isLate?'#dc2626':t.autoGenerated?'#7c3aed':'#4f46e5'}`}}>
+              <div style={{display:'flex',justifyContent:'space-between',gap:16,flexWrap:'wrap',marginBottom:14}}>
+                <div style={{flex:1,minWidth:260}}>
+                  <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:6}}>
+                    <h3 style={{fontSize:16,fontWeight:1000}}>{t.title}</h3>
+                    {t.autoGenerated&&<Badge bg="#ede9fe" color="#5b21b6">⚙ Tự động từ chỉ tiêu</Badge>}
+                    {isLate&&<Badge bg="#fee2e2" color="#991b1b">⚠ Quá hạn</Badge>}
+                  </div>
+                  <p style={{fontSize:13,color:'#475569',lineHeight:1.6,marginBottom:8,maxWidth:680}}>{t.description}</p>
+                  <div style={{display:'flex',gap:14,fontSize:12,color:'#64748b',fontWeight:800,flexWrap:'wrap'}}>
+                    <span>📅 Hạn: <b style={{color:isLate?'#dc2626':'#0f172a'}}>{t.deadline}</b></span>
+                    <span>📂 {t.category}</span>
+                    <span>⚖ Trọng số: {t.weight}</span>
+                    <span>✅ Hoàn thành: {done}/{assigned.length}</span>
+                  </div>
+                  <div style={{marginTop:10}}>
+                    <div style={{display:'flex',justifyContent:'space-between',fontSize:11,fontWeight:800,color:'#64748b',marginBottom:4}}>
+                      <span>Tiến độ trung bình</span><span style={{color:pColor(avgProg)}}>{avgProg}%</span>
+                    </div>
+                    <div style={{height:7,background:'#f1f5f9',borderRadius:99,overflow:'hidden'}}>
+                      <div style={{height:'100%',width:`${avgProg}%`,background:pColor(avgProg),transition:'width .5s'}}/>
+                    </div>
+                  </div>
+                </div>
+                {!isAdmin&&(
+                  <Btn onClick={()=>setProgModal({task:t,status:myP?.status||'inprogress',progress:myP?.progress||0,note:myP?.note||'',files:myP?.files||[]})}>
+                    {myP?'✏ Cập nhật':'📤 Báo cáo tiến độ'}
+                  </Btn>
+                )}
+              </div>
+
+              {/* Unit progress grid */}
+              <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(220px,1fr))',gap:10}}>
+                {progs.map(({uid,p})=>{
+                  const unit=db.units[uid];
+                  const st=stMap[p?.status||'assigned']||stMap.assigned;
+                  const progFiles=p?.files||[];
+                  return(
+                    <div key={uid} style={{background:'#f8fafc',borderRadius:12,padding:12,border:'1px solid #eef2f7'}}>
+                      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
+                        <b style={{fontSize:12}}>{unit?.name||uid}</b>
+                        <Badge bg={st.bg} color={st.c}>{st.l}</Badge>
+                      </div>
+                      <div style={{height:5,background:'#e2e8f0',borderRadius:99,overflow:'hidden',marginBottom:6}}>
+                        <div style={{height:'100%',width:`${p?.progress||0}%`,background:pColor(p?.progress||0)}}/>
+                      </div>
+                      <div style={{fontSize:11,color:'#64748b',fontWeight:800,marginBottom:p?.note?4:0}}>{p?.progress||0}%{p?.score!=null?` · ${p.score} điểm`:''}</div>
+                      {p?.note&&<div style={{fontSize:11,color:'#374151',lineHeight:1.5,marginBottom:4}}>{p.note.slice(0,80)}{p.note.length>80?'…':''}</div>}
+                      {progFiles.length>0&&(
+                        <button onClick={()=>setViewFiles({title:`${unit?.name} - ${t.title}`,files:progFiles})} style={{background:'#eff6ff',border:'none',borderRadius:7,padding:'4px 9px',fontSize:11,color:'#2563eb',fontWeight:800,cursor:'pointer',width:'100%',textAlign:'left'}}>
+                          📎 {progFiles.length} file đính kèm
+                        </button>
+                      )}
+                      {isAdmin&&(
+                        <div style={{display:'flex',gap:5,marginTop:6}}>
+                          <input type="number" placeholder="Điểm" min="0" max="100" style={{width:65,padding:'5px 7px',border:'1px solid #cbd5e1',borderRadius:7,fontSize:12,fontWeight:800}}
+                            defaultValue={p?.score??''}
+                            onKeyDown={e=>{if(e.key==='Enter'&&e.currentTarget.value)scoreTask(t,uid,e.currentTarget.value)}}/>
+                          <span style={{fontSize:10,color:'#94a3b8',alignSelf:'center',fontWeight:700}}>Enter để lưu</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          );
+        })}
+        {rows.length===0&&<Card style={{padding:40,textAlign:'center',color:'#94a3b8',fontWeight:850}}>Chưa có công việc nào. {isAdmin&&'Nhấn "Tạo việc" để bắt đầu.'}</Card>}
+      </div>
+
+      {/* Progress modal */}
+      {progModal&&(
+        <div style={{position:'fixed',inset:0,background:'rgba(15,23,42,.65)',zIndex:100,display:'flex',alignItems:'center',justifyContent:'center',padding:20}}>
+          <Card style={{padding:28,maxWidth:580,width:'100%',maxHeight:'90vh',overflow:'auto'}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}}>
+              <h3 style={{fontSize:18,fontWeight:1000}}>📤 Cập nhật tiến độ</h3>
+              <Btn kind="soft" onClick={()=>setProgModal(null)}>✕</Btn>
+            </div>
+            <p style={{fontSize:13,color:'#64748b',fontWeight:700,marginBottom:18}}>{progModal.task.title}</p>
+            <div style={{marginBottom:14}}>
+              <label style={{fontSize:10,fontWeight:950,color:'#64748b',textTransform:'uppercase',display:'block',marginBottom:8}}>Tiến độ: {progModal.progress}%</label>
+              <input type="range" min={0} max={100} step={5} value={progModal.progress} onChange={e=>setProgModal({...progModal,progress:toN(e.target.value)})} style={{width:'100%',accentColor:'#6366f1'}}/>
+              <div style={{display:'flex',justifyContent:'space-between',fontSize:10,color:'#94a3b8',marginTop:3}}><span>0%</span><span>50%</span><span>100%</span></div>
+            </div>
+            <div style={{display:'flex',gap:9,marginBottom:14,flexWrap:'wrap'}}>
+              {['inprogress','submitted'].map(s=>(
+                <button key={s} onClick={()=>setProgModal({...progModal,status:s})}
+                  style={{padding:'8px 14px',border:`2px solid ${progModal.status===s?'#6366f1':'#e2e8f0'}`,borderRadius:10,background:progModal.status===s?'#eef2ff':'#f8fafc',color:progModal.status===s?'#4338ca':'#64748b',fontWeight:800,fontSize:13}}>
+                  {s==='submitted'?'📤 Đã hoàn thành và nộp':'⚙ Đang thực hiện'}
+                </button>
+              ))}
+            </div>
+            <Field field={{label:'Báo cáo kết quả / ghi chú',type:'textarea'}} value={progModal.note} onChange={v=>setProgModal({...progModal,note:v})}/>
+            <FileUploader files={progModal.files||[]} onChange={files=>setProgModal({...progModal,files})} label="Đính kèm file minh chứng (PDF, Word, Excel, Ảnh…)"/>
+            <div style={{display:'flex',gap:9,marginTop:4}}>
+              <Btn onClick={()=>saveProgress({},progModal.files||[])}>
+                {progModal.status==='submitted'?'✓ Nộp hoàn thành':'💾 Lưu tiến độ'}
+              </Btn>
+              <Btn kind="soft" onClick={()=>setProgModal(null)}>Hủy</Btn>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* File viewer modal */}
+      {viewFiles&&(
+        <div style={{position:'fixed',inset:0,background:'rgba(15,23,42,.65)',zIndex:100,display:'flex',alignItems:'center',justifyContent:'center',padding:20}}>
+          <Card style={{padding:28,maxWidth:560,width:'100%'}}>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}}>
+              <h3 style={{fontSize:16,fontWeight:1000}}>📎 {viewFiles.title}</h3>
+              <Btn kind="soft" onClick={()=>setViewFiles(null)}>✕</Btn>
+            </div>
+            <div style={{display:'flex',flexDirection:'column',gap:9}}>
+              {viewFiles.files.map((f,i)=>(
+                <div key={i} style={{display:'flex',alignItems:'center',gap:12,padding:'10px 14px',background:'#f8fafc',border:'1px solid #e2e8f0',borderRadius:11}}>
+                  <span style={{fontSize:22}}>{fileIcon(f.type)}</span>
+                  <div style={{flex:1}}>
+                    <div style={{fontWeight:800,fontSize:14}}>{f.name}</div>
+                    <div style={{fontSize:11,color:'#94a3b8',fontWeight:700}}>{fmtBytes(f.size)} · {f.addedAt}</div>
+                  </div>
+                  <Btn kind="ok" onClick={()=>downloadFile(f)}>⬇ Tải xuống</Btn>
+                </div>
+              ))}
+            </div>
+          </Card>
+        </div>
+      )}
+    </main>
+  );
+}
+
+/* ═══════════════════ ANALYTICS REPORT ═══════════════════ */
+function AnalyticsReport({db,toast}){
+  const [month,setMonth]=useState(CURRENT_MONTH);
+  const units=Object.values(db.units).filter(u=>u.type==='unit');
+  const reps=Object.values(db.reports||{}).filter(r=>r.month===month);
+  const adhocs=Object.values(db.adhocReports||{}).filter(a=>a.month===month);
+
+  function indAnalysis(){
+    return (db.indicators||[]).filter(i=>i.active).map(i=>{
+      let v=0;
+      if(i.id==='tc28')v=reps.reduce((a,r)=>a+toN(r.data?.party_admitted),0);
+      else if(i.id==='tc36')v=reps.length+adhocs.length;
+      else v=Object.values(db.taskProgress||{}).filter(p=>(db.tasks||{})[p.taskId]?.indicatorId===i.id&&['submitted','reviewed'].includes(p.status)).length;
+      const pct=Math.min(100,Math.round(v/Math.max(toN(i.target),1)*100));
+      return{...i,v,pct};
+    });
+  }
+
+  const indRows=indAnalysis();
+  const needs=indRows.filter(i=>i.pct<70).map(i=>`Tập trung nâng tỷ lệ thực hiện chỉ tiêu "${i.name.slice(0,80)}", hiện đạt ${i.v}/${i.target} ${i.unit} (${i.pct}%).`);
+  const totalPts=indRows.reduce((a,i)=>a+toN(i.points)+toN(i.bonusPoints),0);
+  const earnedPts=indRows.filter(i=>i.pct>=100).reduce((a,i)=>a+toN(i.points),0)+indRows.filter(i=>i.pct>=70&&i.pct<100).reduce((a,i)=>a+Math.floor(toN(i.points)/2),0);
+
+  function exportTXT(){
+    const txt=document.getElementById('monthly-report-output')?.innerText||'';
+    const b=new Blob([txt],{type:'text/plain;charset=utf-8'});
+    const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`BaoCaoTongHop_${month}.txt`;a.click();
+    toast('success','Đã xuất báo cáo TXT');
+  }
+
+  return(
+    <main style={{padding:28,maxWidth:1060,margin:'0 auto',width:'100%'}}>
+      <div className="no-print" style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:18,flexWrap:'wrap',gap:12}}>
+        <div>
+          <h2 style={{fontSize:21,fontWeight:1000}}>📄 Xuất báo cáo tổng hợp</h2>
+          <p style={{fontSize:13,color:'#64748b',fontWeight:700}}>Đầy đủ: tình hình ĐV · kết quả chi đoàn · đối chiếu 39 chỉ tiêu · nội dung cần thực hiện tháng tới</p>
+        </div>
+        <div style={{display:'flex',gap:9}}>
+          <select value={month} onChange={e=>setMonth(e.target.value)} style={{border:'2px solid #e2e8f0',borderRadius:10,padding:'9px 13px',fontWeight:850,fontSize:13}}>
+            {MONTHS.map(m=><option key={m} value={m}>{fmtMonth(m)}</option>)}
+          </select>
+          <Btn kind="soft" onClick={()=>window.print()}>🖨 In / PDF</Btn>
+          <Btn onClick={exportTXT}>📥 Xuất TXT</Btn>
+        </div>
+      </div>
+
+      <Card className="print-page" style={{padding:40}}>
+        <article id="monthly-report-output" style={{fontFamily:'Times New Roman,serif',fontSize:15,lineHeight:1.7,color:'#111827'}}>
+          <div style={{textAlign:'center',marginBottom:24,borderBottom:'2px solid #e2e8f0',paddingBottom:16}}>
+            <b style={{fontSize:13}}>ĐOÀN TNCS HỒ CHÍ MINH CÔNG AN TỈNH LÂM ĐỒNG</b><br/>
+            <b style={{fontSize:20}}>BÁO CÁO TỔNG HỢP KẾT QUẢ CÔNG TÁC ĐOÀN</b><br/>
+            <span style={{fontSize:16}}>{fmtMonth(month)}</span>
+            <div style={{marginTop:8,fontSize:13,color:'#64748b'}}>Ngày xuất: {today()} · Hệ thống CỔNG BÁO CÁO ĐOÀN v{APP_VERSION}</div>
+          </div>
+
+          <h3 style={{fontSize:17,fontWeight:900,marginBottom:8,color:'#1e40af'}}>I. TÌNH HÌNH ĐOÀN VIÊN</h3>
+          <p>Tổng hợp <b>{reps.length}/{units.length}</b> chi đoàn đã nộp báo cáo {fmtMonth(month)}. Tổng số đoàn viên được ghi nhận: <b>{reps.reduce((a,r)=>a+toN(r.data?.total_members),0)}</b> người; trong đó đảng viên sinh hoạt Đoàn: <b>{reps.reduce((a,r)=>a+toN(r.data?.party_members),0)}</b>; đoàn viên mới kết nạp trong tháng: <b>{reps.reduce((a,r)=>a+toN(r.data?.new_members),0)}</b>; đoàn viên ưu tú được kết nạp Đảng: <b>{reps.reduce((a,r)=>a+toN(r.data?.party_admitted),0)}</b>; đảng viên dự bị chuyển chính thức: <b>{reps.reduce((a,r)=>a+toN(r.data?.party_official),0)}</b>.</p>
+          {units.filter(u=>!reps.find(r=>r.unitId===u.id)).length>0&&(
+            <p style={{color:'#dc2626',fontWeight:800}}>⚠ Chưa có báo cáo: {units.filter(u=>!reps.find(r=>r.unitId===u.id)).map(u=>u.name).join(', ')}.</p>
+          )}
+
+          <h3 style={{fontSize:17,fontWeight:900,marginTop:22,marginBottom:8,color:'#065f46'}}>II. KẾT QUẢ ĐẠT ĐƯỢC THEO NỘI DUNG CÁC CHI ĐOÀN BÁO CÁO</h3>
+          {reps.length>0?reps.map(r=>(
+            <div key={r.id} style={{marginBottom:14,paddingLeft:16,borderLeft:'4px solid #6366f1'}}>
+              <p><b style={{fontSize:15}}>{r.unitName}</b> <span style={{fontSize:12,color:'#64748b'}}>(nộp ngày {r.submittedAt})</span></p>
+              <p><i>Hoạt động nổi bật:</i> {safe(r.data?.highlight_activity)}</p>
+              <p><i>Giáo dục chính trị:</i> {safe(r.data?.political_education).slice(0,300)}</p>
+              <p><i>Phong trào tình nguyện:</i> {safe(r.data?.movement_result).slice(0,300)}</p>
+              <p><i>Xây dựng Đoàn:</i> {safe(r.data?.union_building).slice(0,200)}</p>
+              {r.files?.length>0&&<p style={{fontSize:12,color:'#4f46e5'}}>📎 Có {r.files.length} file minh chứng đính kèm.</p>}
+            </div>
+          )):<p style={{color:'#dc2626'}}>Chưa có báo cáo nào trong tháng này.</p>}
+
+          <h3 style={{fontSize:17,fontWeight:900,marginTop:22,marginBottom:8,color:'#991b1b'}}>III. CÔNG VIỆC PHÁT SINH – BÁO CÁO ĐỘT XUẤT</h3>
+          {adhocs.length>0?adhocs.map(a=>(
+            <div key={a.id} style={{marginBottom:12,paddingLeft:16,borderLeft:'4px solid #dc2626'}}>
+              <p><b>{a.unitName}</b> – <b>{a.data?.title}</b> <span style={{background:'#fee2e2',color:'#991b1b',padding:'2px 8px',borderRadius:99,fontSize:11,fontWeight:900}}>{a.data?.urgency}</span></p>
+              <p><i>Nội dung:</i> {safe(a.data?.content).slice(0,300)}</p>
+              <p><i>Kết quả:</i> {safe(a.data?.result).slice(0,300)}</p>
+              {a.files?.length>0&&<p style={{fontSize:12,color:'#4f46e5'}}>📎 Có {a.files.length} file đính kèm.</p>}
+            </div>
+          )):<p>Trong tháng chưa có nội dung phát sinh được cập nhật trên hệ thống.</p>}
+
+          <h3 style={{fontSize:17,fontWeight:900,marginTop:22,marginBottom:8,color:'#5b21b6'}}>IV. ĐỐI CHIẾU BẢNG ĐIỂM THI ĐUA CÔNG TÁC ĐOÀN NĂM {CURRENT_YEAR}</h3>
+          <p style={{marginBottom:10}}>Ước tính điểm thi đua tích lũy đến {fmtMonth(month)}: <b style={{color:'#4f46e5',fontSize:16}}>{earnedPts}/{totalPts}</b> điểm ({Math.round(earnedPts/Math.max(totalPts,1)*100)}%).</p>
+          <table style={{width:'100%',borderCollapse:'collapse',fontSize:13,marginBottom:12}}>
+            <thead>
+              <tr style={{background:'#f1f5f9'}}>
+                {['STT','Nội dung, điều kiện đánh giá','Điểm','Mức năm','Kết quả','Tỷ lệ','Nguyên tắc chấm'].map(h=>(
+                  <th key={h} style={{border:'1px solid #cbd5e1',padding:'8px 10px',textAlign:'left',fontSize:12,fontWeight:900}}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {indRows.map((i,idx)=>(
+                <tr key={i.id} style={{background:i.pct>=100?'#f0fdf4':i.pct>=60?'#fffbeb':i.pct>0?'#fff7ed':'#fff'}}>
+                  <td style={{border:'1px solid #e2e8f0',padding:'7px 10px',fontWeight:900,color:'#6366f1'}}>{idx+1}</td>
+                  <td style={{border:'1px solid #e2e8f0',padding:'7px 10px'}}>{i.name}</td>
+                  <td style={{border:'1px solid #e2e8f0',padding:'7px 10px',fontWeight:900,color:'#4f46e5'}}>{i.points}{i.bonusPoints?`+${i.bonusPoints}`:''}</td>
+                  <td style={{border:'1px solid #e2e8f0',padding:'7px 10px',whiteSpace:'nowrap'}}>{i.target} {i.unit}</td>
+                  <td style={{border:'1px solid #e2e8f0',padding:'7px 10px',fontWeight:900}}>{i.v}</td>
+                  <td style={{border:'1px solid #e2e8f0',padding:'7px 10px',fontWeight:900,color:i.pct>=90?'#059669':i.pct>=60?'#d97706':'#dc2626'}}>{i.pct}%</td>
+                  <td style={{border:'1px solid #e2e8f0',padding:'7px 10px',fontSize:12}}>{i.scoring||'—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <h3 style={{fontSize:17,fontWeight:900,marginTop:22,marginBottom:8}}>V. NHẬN XÉT, ĐÁNH GIÁ CHUNG</h3>
+          <p><b>Ưu điểm:</b> {reps.length>=units.length?'Các chi đoàn đã nộp báo cáo đầy đủ, đúng hạn.':'Một số chi đoàn còn chưa hoàn thành nộp báo cáo định kỳ.'} {adhocs.length?`Trong tháng phát sinh ${adhocs.length} báo cáo đột xuất đã được cập nhật kịp thời.`:''}</p>
+          {reps.filter(r=>r.data?.pros).length>0&&<p>{reps.map(r=>r.data?.pros).filter(Boolean).join(' ').slice(0,600)}</p>}
+          <p><b>Hạn chế:</b> {reps.filter(r=>r.data?.cons).length>0?reps.map(r=>r.data?.cons).filter(Boolean).join(' ').slice(0,400):'Không có ghi nhận hạn chế đặc biệt.'}</p>
+
+          <h3 style={{fontSize:17,fontWeight:900,marginTop:22,marginBottom:8,color:'#dc2626'}}>VI. NỘI DUNG CẦN THỰC HIỆN TRONG THÁNG TIẾP THEO</h3>
+          {(needs.length?needs:['Tiếp tục duy trì nộp báo cáo đúng hạn và cập nhật đầy đủ minh chứng, số liệu định lượng.','Bám sát 39 tiêu chí bảng điểm thi đua năm, đặc biệt các tiêu chí có điểm cao và trọng số lớn.','Đảm bảo hoàn thành các chỉ tiêu do Đoàn cấp trên phân bổ và nhiệm vụ được cấp ủy giao.']).map((n,i)=>(
+            <p key={i}>{i+1}. {n}</p>
+          ))}
+          {reps.map(r=>r.data?.plan_next).filter(Boolean).length>0&&(
+            <>
+              <p style={{fontWeight:800,marginTop:8}}>Phương hướng cụ thể từng chi đoàn:</p>
+              {reps.filter(r=>r.data?.plan_next).map(r=><p key={r.id} style={{paddingLeft:16}}>– <b>{r.unitName}:</b> {r.data.plan_next.slice(0,200)}</p>)}
+            </>
+          )}
+
+          <div style={{marginTop:32,textAlign:'right',fontStyle:'normal'}}>
+            <p>{fmtMonth(month)}, ngày {today()}</p>
+            <p style={{marginTop:8}}><b>TM. BAN THƯỜNG VỤ<br/>BÍ THƯ</b></p>
+          </div>
+        </article>
+      </Card>
+    </main>
+  );
+}
+
+/* ═══════════════════ MONITORING ═══════════════════ */
+function Monitoring({db,refresh,toast}){
+  const [month,setMonth]=useState(CURRENT_MONTH);
+  const [edit,setEdit]=useState(null);
+  const units=Object.values(db.units).filter(u=>u.type==='unit');
+  const rows=units.map(u=>({u,rep:db.reports[`${u.id}_${month}`],adhocs:Object.values(db.adhocReports||{}).filter(a=>a.unitId===u.id&&a.month===month)}));
+
+  function adminSave(data,files){
+    if(!edit)return;
+    const key=`${edit.u.id}_${month}`;
+    const ex=DB.reports[key];
+    DB.reports[key]={id:key,unitId:edit.u.id,unitName:edit.u.name,month,status:'submitted',submittedAt:ex?.submittedAt||today(),adminEditedAt:today(),adminEdited:true,version:(ex?.version||0)+1,data,files:files||[]};
+    save();refresh();addAudit('ADMIN_EDIT',{id:'admin',name:'Admin'},{unitId:edit.u.id,month},'warning');toast('success','Admin đã cập nhật báo cáo');setEdit(null);
+  }
+  function resetRep(uid){if(!confirm('Xóa báo cáo định kỳ của chi đoàn này?'))return;delete DB.reports[`${uid}_${month}`];save();refresh();toast('warn','Đã reset báo cáo');}
+  function resetAdhoc(uid){if(!confirm('Xóa tất cả báo cáo đột xuất tháng này?'))return;Object.keys(DB.adhocReports||{}).forEach(id=>{if(DB.adhocReports[id].unitId===uid&&DB.adhocReports[id].month===month)delete DB.adhocReports[id];});save();refresh();toast('warn','Đã reset báo cáo đột xuất');}
+  function toggleOverride(uid){if(!DB.settings)DB.settings={};if(!DB.settings.allowOverride)DB.settings.allowOverride={};DB.settings.allowOverride[uid]=!DB.settings.allowOverride[uid];save();refresh();toast('success','Đã cập nhật quyền bổ sung');}
+
+  return(
+    <main style={{padding:28,maxWidth:1400,margin:'0 auto',width:'100%'}}>
+      <div style={{display:'flex',justifyContent:'space-between',marginBottom:18,alignItems:'center',gap:12,flexWrap:'wrap'}}>
+        <div>
+          <h2 style={{fontSize:21,fontWeight:1000}}>📋 Theo dõi & quản trị báo cáo</h2>
+          <p style={{fontSize:13,color:'#64748b',fontWeight:700}}>Admin xem, chỉnh sửa, reset báo cáo và mở quyền bổ sung từng chi đoàn.</p>
+        </div>
+        <select value={month} onChange={e=>setMonth(e.target.value)} style={{height:42,border:'2px solid #e2e8f0',borderRadius:10,padding:'0 13px',fontWeight:850,fontSize:13}}>
+          {MONTHS.map(m=><option key={m} value={m}>{fmtMonth(m)}</option>)}
+        </select>
+      </div>
+
+      {edit&&(
+        <Card style={{padding:24,marginBottom:20,border:'2px solid #c7d2fe'}}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}}>
+            <div>
+              <h3 style={{fontWeight:1000,fontSize:17}}>✏ Admin chỉnh sửa báo cáo</h3>
+              <p style={{fontSize:12,color:'#64748b',fontWeight:750}}>{edit.u.name} · {fmtMonth(month)}</p>
+            </div>
+            <Btn kind="soft" onClick={()=>setEdit(null)}>✕ Đóng</Btn>
+          </div>
+          <DynamicForm sections={db.reportSections} initial={edit.rep?.data||{}} initialFiles={edit.rep?.files||[]} withFiles submitText="Lưu với quyền Admin" onSubmit={adminSave}/>
+        </Card>
+      )}
+
+      <Card style={{overflow:'hidden'}}>
+        <div style={{overflowX:'auto'}}>
+          <table style={{width:'100%',borderCollapse:'collapse',minWidth:1100}}>
+            <thead>
+              <tr style={{background:'#f8fafc',borderBottom:'2px solid #eef2f7'}}>
+                {['Chi đoàn','Báo cáo tháng','Tổng ĐV','Kết nạp ĐV','File BC','Báo cáo đột xuất','Quyền bổ sung','Thao tác'].map(h=>(
+                  <th key={h} style={{padding:12,textAlign:'left',fontSize:10,textTransform:'uppercase',color:'#64748b',fontWeight:900,whiteSpace:'nowrap'}}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(({u,rep,adhocs})=>(
+                <tr key={u.id} style={{borderBottom:'1px solid #f1f5f9',verticalAlign:'middle'}}>
+                  <td style={{padding:12,fontWeight:900,fontSize:13}}>{u.name}</td>
+                  <td style={{padding:12}}>
+                    {rep
+                      ?<Badge bg="#dcfce7" color="#166534">✓ {rep.submittedAt}{rep.adminEdited?' · Admin sửa':''}</Badge>
+                      :<Badge bg="#fee2e2" color="#991b1b">✗ Chưa nộp</Badge>
+                    }
+                  </td>
+                  <td style={{padding:12,fontWeight:900}}>{rep?.data?.total_members||'—'}</td>
+                  <td style={{padding:12,fontWeight:900}}>{rep?.data?.party_admitted??'—'}</td>
+                  <td style={{padding:12}}>
+                    {(rep?.files||[]).length>0
+                      ?<Badge bg="#eff6ff" color="#1d4ed8">📎 {rep.files.length} file</Badge>
+                      :<span style={{fontSize:12,color:'#cbd5e1'}}>—</span>
+                    }
+                  </td>
+                  <td style={{padding:12}}>
+                    <Badge bg={adhocs.length?'#fee2e2':'#f1f5f9'} color={adhocs.length?'#991b1b':'#64748b'}>{adhocs.length} báo cáo</Badge>
+                  </td>
+                  <td style={{padding:12}}>
+                    <Btn kind={db.settings?.allowOverride?.[u.id]?'ok':'soft'} style={{fontSize:12,padding:'6px 11px'}} onClick={()=>toggleOverride(u.id)}>
+                      {db.settings?.allowOverride?.[u.id]?'🔓 Đang mở':'🔒 Mở quyền'}
+                    </Btn>
+                  </td>
+                  <td style={{padding:12}}>
+                    <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
+                      <Btn kind="soft" style={{fontSize:11,padding:'5px 9px'}} onClick={()=>setEdit({u,rep})}>{rep?'✏ Sửa BC':'➕ Tạo BC'}</Btn>
+                      <Btn kind="danger" style={{fontSize:11,padding:'5px 9px'}} onClick={()=>resetRep(u.id)}>🗑 BC</Btn>
+                      <Btn kind="danger" style={{fontSize:11,padding:'5px 9px'}} onClick={()=>resetAdhoc(u.id)}>🗑 ĐX</Btn>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </main>
+  );
+}
+
+/* ═══════════════════ SCHEMA BUILDER ═══════════════════ */
+function SchemaBuilder({db,refresh,toast}){
+  const [kind,setKind]=useState('report');
+  const [sections,setSections]=useState(JSON.parse(JSON.stringify(db.reportSections)));
+  useEffect(()=>setSections(JSON.parse(JSON.stringify(kind==='report'?db.reportSections:db.adhocSections))),[kind,db]);
+
+  function addField(si){
+    const id=prompt('Mã trường (không dấu, không cách, ví dụ: new_field):');
+    if(!id||!/^[a-z_0-9]+$/.test(id)){toast('error','Mã trường chỉ gồm chữ thường, số và dấu _');return}
+    const label=prompt('Tên hiển thị của trường:')||id;
+    const newSec=[...sections];newSec[si].fields.push({id,label,type:'textarea'});setSections(newSec);
+  }
+  function removeField(si,fi){const s=[...sections];s[si].fields.splice(fi,1);setSections(s);}
+  function saveSchema(){
+    if(kind==='report')DB.reportSections=sections;else DB.adhocSections=sections;
+    save();refresh();toast('success','Đã lưu cấu hình trường nội dung');
+  }
+
+  return(
+    <main style={{padding:28,maxWidth:1050,margin:'0 auto',width:'100%'}}>
+      <h2 style={{fontSize:21,fontWeight:1000}}>🧩 Cấu hình trường nội dung</h2>
+      <p style={{fontSize:13,color:'#64748b',fontWeight:700,margin:'5px 0 20px'}}>Admin bổ sung, sửa, xóa trường theo từng tháng/năm mà không cần sửa mã nguồn.</p>
+      <div style={{display:'flex',gap:9,marginBottom:18}}>
+        <Btn kind={kind==='report'?'primary':'soft'} onClick={()=>setKind('report')}>📝 Báo cáo định kỳ</Btn>
+        <Btn kind={kind==='adhoc'?'primary':'soft'} onClick={()=>setKind('adhoc')}>🚨 Báo cáo đột xuất</Btn>
+        <Btn kind="ok" onClick={saveSchema}>💾 Lưu cấu hình</Btn>
+      </div>
+      {sections.map((s,si)=>(
+        <Card key={s.id} style={{padding:20,marginBottom:16}}>
+          <h3 style={{fontWeight:1000,fontSize:15,marginBottom:13}}>{s.title}</h3>
+          <div style={{display:'flex',flexDirection:'column',gap:9}}>
+            {s.fields.map((f,fi)=>(
+              <div key={f.id} style={{display:'grid',gridTemplateColumns:'1fr 1.5fr 120px 100px 36px',gap:9,alignItems:'center'}}>
+                <input value={f.id} onChange={e=>{const ns=[...sections];ns[si].fields[fi].id=e.target.value;setSections(ns)}} placeholder="field_id"
+                  style={{padding:'8px 10px',border:'1px solid #cbd5e1',borderRadius:8,fontFamily:'monospace',fontSize:12}}/>
+                <input value={f.label} onChange={e=>{const ns=[...sections];ns[si].fields[fi].label=e.target.value;setSections(ns)}} placeholder="Tên trường hiển thị"
+                  style={{padding:'8px 10px',border:'1px solid #cbd5e1',borderRadius:8,fontSize:12}}/>
+                <select value={f.type} onChange={e=>{const ns=[...sections];ns[si].fields[fi].type=e.target.value;setSections(ns)}}
+                  style={{padding:'8px 10px',border:'1px solid #cbd5e1',borderRadius:8,fontSize:12}}>
+                  {['number','text','textarea','select'].map(t=><option key={t} value={t}>{t}</option>)}
+                </select>
+                <label style={{fontWeight:850,fontSize:12,display:'flex',gap:6,cursor:'pointer'}}>
+                  <input type="checkbox" checked={!!f.required} onChange={e=>{const ns=[...sections];ns[si].fields[fi].required=e.target.checked;setSections(ns)}}/> Bắt buộc
+                </label>
+                <button onClick={()=>removeField(si,fi)} style={{background:'#fee2e2',border:'none',borderRadius:7,padding:'7px',color:'#dc2626',fontWeight:900,cursor:'pointer'}}>✕</button>
+              </div>
+            ))}
+          </div>
+          <Btn kind="soft" style={{marginTop:11,fontSize:12}} onClick={()=>addField(si)}>➕ Thêm trường</Btn>
+        </Card>
+      ))}
+    </main>
+  );
+}
+
+/* ═══════════════════ SETTINGS ═══════════════════ */
+function Settings({db,refresh,toast}){
+  const [unitName,setUnitName]=useState('');
+  const [newPw,setNewPw]=useState({});
+  const units=Object.values(db.units);
+  return(
+    <main style={{padding:28,maxWidth:900,margin:'0 auto',width:'100%'}}>
+      <h2 style={{fontSize:21,fontWeight:1000,marginBottom:20}}>⚙️ Cài đặt hệ thống</h2>
+      <div style={{display:'grid',gap:16}}>
+        <Card style={{padding:22}}>
+          <h3 style={{fontWeight:1000,marginBottom:14}}>Cài đặt chung</h3>
+          <div style={{display:'grid',gap:12}}>
+            <label style={{display:'flex',alignItems:'center',gap:10,fontWeight:850,fontSize:14,cursor:'pointer'}}>
+              <input type="checkbox" checked={!!db.settings?.isLocked} onChange={e=>{if(!DB.settings)DB.settings={};DB.settings.isLocked=e.target.checked;save();refresh();toast('success','Đã cập nhật trạng thái khóa');}}/>
+              🔒 Khóa hệ thống nộp báo cáo
+            </label>
+            <Field field={{label:'Hạn nộp báo cáo (ngày trong tháng)',type:'number'}} value={db.settings?.deadlineDay} onChange={v=>{if(!DB.settings)DB.settings={};DB.settings.deadlineDay=toN(v);save();refresh();}}/>
+          </div>
+        </Card>
+        <Card style={{padding:22}}>
+          <h3 style={{fontWeight:1000,marginBottom:14}}>Quản lý chi đoàn & mã PIN</h3>
+          <div style={{display:'flex',gap:9,marginBottom:16}}>
+            <input value={unitName} onChange={e=>setUnitName(e.target.value)} placeholder="Tên chi đoàn mới…"
+              style={{flex:1,padding:'10px 13px',border:'2px solid #e2e8f0',borderRadius:10,fontWeight:700}}/>
+            <Btn onClick={()=>{
+              if(!unitName.trim())return;
+              const id='unit_'+unitName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/[^a-z0-9]+/g,'_');
+              DB.units[id]={id,name:unitName.trim(),type:'unit'};DB.passwords[id]='123456';save();refresh();setUnitName('');toast('success','Đã thêm chi đoàn');
+            }}>➕ Thêm</Btn>
+          </div>
+          <div style={{display:'flex',flexDirection:'column',gap:10}}>
+            {units.map(u=>(
+              <div key={u.id} style={{display:'flex',alignItems:'center',gap:10,padding:'10px 13px',background:'#f8fafc',borderRadius:11}}>
+                <span style={{flex:1,fontWeight:800,fontSize:13}}>{u.type==='admin'?'👑 ':'👤 '}{u.name}</span>
+                <input value={newPw[u.id]??db.passwords?.[u.id]??'123456'} onChange={e=>setNewPw({...newPw,[u.id]:e.target.value})}
+                  type="password" style={{width:130,padding:'7px 10px',border:'1px solid #e2e8f0',borderRadius:8,fontFamily:'monospace',fontSize:13}}/>
+                <Btn kind="soft" style={{fontSize:12,padding:'6px 11px'}} onClick={()=>{if(!DB.passwords)DB.passwords={};DB.passwords[u.id]=newPw[u.id]||'123456';save();refresh();toast('success','Đã cập nhật PIN');}}>Cập nhật PIN</Btn>
+                {u.type!=='admin'&&<Btn kind="danger" style={{fontSize:12,padding:'6px 11px'}} onClick={()=>{if(confirm('Xóa chi đoàn này?')){delete DB.units[u.id];delete DB.passwords?.[u.id];save();refresh();toast('warn','Đã xóa chi đoàn');}}}>🗑</Btn>}
+              </div>
+            ))}
+          </div>
+        </Card>
+        <Card style={{padding:22}}>
+          <h3 style={{fontWeight:1000,marginBottom:14}}>Sao lưu & Khôi phục</h3>
+          <div style={{display:'flex',gap:9,flexWrap:'wrap'}}>
+            <Btn onClick={()=>{const b=new Blob([JSON.stringify(DB,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`backup_cong_bao_cao_doan_${today().replace(/\//g,'-')}.json`;a.click();}}>📦 Tải backup JSON</Btn>
+            <Btn kind="danger" onClick={()=>{if(confirm('Xóa toàn bộ dữ liệu và reset về mặc định?')){localStorage.removeItem(STORAGE_KEY);location.reload();}}}>⚠ Reset toàn bộ</Btn>
+          </div>
+          <p style={{marginTop:10,fontSize:12,color:'#94a3b8',fontWeight:700}}>Backup định kỳ để tránh mất dữ liệu khi xóa bộ nhớ trình duyệt.</p>
+        </Card>
+      </div>
+    </main>
+  );
+}
+
+/* ═══════════════════ AUDIT LOG ═══════════════════ */
+function Audit({db}){
+  const [q,setQ]=useState('');
+  const rows=(db.audit||[]).filter(l=>!q||`${l.action} ${l.user}`.toLowerCase().includes(q.toLowerCase()));
+  const sevColor={info:'#2563eb',success:'#059669',warning:'#d97706',error:'#dc2626'};
+  return(
+    <main style={{padding:28,maxWidth:1100,margin:'0 auto',width:'100%'}}>
+      <h2 style={{fontSize:21,fontWeight:1000,marginBottom:16}}>🔍 Nhật ký hệ thống</h2>
+      <input value={q} onChange={e=>setQ(e.target.value)} placeholder="🔎 Tìm kiếm nhật ký…"
+        style={{width:'100%',padding:11,border:'2px solid #e2e8f0',borderRadius:10,fontWeight:750,marginBottom:14,fontSize:13}}/>
+      <Card style={{overflow:'hidden'}}>
+        {rows.slice(0,150).map((l,i)=>(
+          <div key={l.id} style={{display:'grid',gridTemplateColumns:'180px 140px 200px 1fr',gap:12,padding:'11px 16px',borderBottom:'1px solid #f1f5f9',alignItems:'center',fontSize:12}}>
+            <span style={{fontWeight:900,color:'#64748b'}}>{l.ts}</span>
+            <span style={{fontWeight:900,color:sevColor[l.sev]||'#64748b'}}>{l.sev?.toUpperCase()}</span>
+            <span style={{fontWeight:900}}>{l.action}</span>
+            <span style={{color:'#475569'}}>{l.user} · {JSON.stringify(l.details).slice(0,80)}</span>
+          </div>
+        ))}
+        {rows.length===0&&<div style={{padding:36,textAlign:'center',color:'#94a3b8',fontWeight:850}}>Chưa có nhật ký.</div>}
+      </Card>
+    </main>
+  );
+}
+
+/* ═══════════════════ APP ═══════════════════ */
+function App(){
+  const [db,setDB]=useState({...DB});
+  const [profile,setProfile]=useState(null);
+  const [tab,setTab]=useState('dashboard');
+  const [toasts,setToasts]=useState([]);
+
+  const toast=(type,msg)=>{const id=xid('t');setToasts(t=>[...t,{id,type,msg}]);setTimeout(()=>setToasts(t=>t.filter(x=>x.id!==id)),3800);};
+  const refresh=()=>setDB(JSON.parse(JSON.stringify(DB)));
+  const login=u=>{setProfile(u);addAudit('LOGIN',u,{},'info');refresh();};
+
+  if(!profile)return <><Login units={db.units} passwords={db.passwords} onLogin={login} toast={toast}/><Toasts list={toasts}/></>;
+
+  const isAdmin=profile.type==='admin';
+  const nav=isAdmin
+    ?[['dashboard','📊','Dashboard'],['monitoring','📋','Theo dõi BC'],['adhoc','🚨','Báo cáo đột xuất'],['indicators','🎯','Chỉ tiêu năm'],['taskboard','📌','Giao việc'],['reportout','📄','Xuất báo cáo'],['schema','🧩','Cấu hình trường'],['audit','🔍','Nhật ký'],['settings','⚙️','Cài đặt']]
+    :[['dashboard','📊','Dashboard'],['report','📝','Nộp báo cáo'],['adhoc','🚨','Báo cáo đột xuất'],['taskboard','📌','Công việc'],['audit','🔍','Nhật ký']];
+
+  const adhocCount=isAdmin
+    ?Object.values(db.adhocReports||{}).filter(a=>a.month===CURRENT_MONTH).length
+    :Object.values(db.adhocReports||{}).filter(a=>a.unitId===profile.id&&a.month===CURRENT_MONTH).length;
+
+  return(
+    <div style={{height:'100vh',display:'flex',overflow:'hidden'}}>
+      {/* SIDEBAR */}
+      <aside className="no-print" style={{width:240,background:'#0f172a',color:'#fff',display:'flex',flexDirection:'column',flexShrink:0}}>
+        <div style={{padding:'22px 18px',borderBottom:'1px solid rgba(255,255,255,.09)'}}>
+          <div style={{fontSize:20,fontWeight:1000,letterSpacing:-.5}}>⚡ CỔNG ĐOÀN</div>
+          <div style={{fontSize:9,letterSpacing:2,color:'rgba(255,255,255,.3)',fontWeight:900}}>v{APP_VERSION} · ĐOÀN TNCS HỒ CHÍ MINH</div>
+        </div>
+        <nav style={{padding:10,display:'flex',flexDirection:'column',gap:3,flex:1,overflowY:'auto'}}>
+          {nav.map(([id,icon,label])=>(
+            <button key={id} onClick={()=>setTab(id)}
+              style={{display:'flex',alignItems:'center',gap:9,padding:'11px 14px',border:'none',borderRadius:12,textAlign:'left',background:tab===id?'rgba(99,102,241,.3)':'transparent',color:tab===id?'#c7d2fe':'rgba(255,255,255,.6)',fontWeight:850,fontSize:13,transition:'all .15s',position:'relative'}}
+              onMouseEnter={e=>tab!==id&&(e.currentTarget.style.background='rgba(255,255,255,.06)')}
+              onMouseLeave={e=>tab!==id&&(e.currentTarget.style.background='transparent')}>
+              <span style={{fontSize:16}}>{icon}</span>{label}
+              {id==='adhoc'&&adhocCount>0&&<span style={{marginLeft:'auto',background:'#dc2626',color:'#fff',borderRadius:99,padding:'1px 7px',fontSize:10,fontWeight:900}}>{adhocCount}</span>}
+            </button>
+          ))}
+        </nav>
+        <div style={{padding:'10px 12px',borderTop:'1px solid rgba(255,255,255,.08)'}}>
+          <div style={{fontWeight:900,fontSize:12,marginBottom:5,color:'rgba(255,255,255,.7)'}}>{profile.name}</div>
+          <Btn kind="soft" style={{width:'100%',fontSize:12}} onClick={()=>{addAudit('LOGOUT',profile,{},'info');setProfile(null);}}>⏏ Đăng xuất</Btn>
+        </div>
+      </aside>
+
+      {/* CONTENT */}
+      <section style={{flex:1,overflow:'auto',background:'#f1f5f9'}}>
+        {tab==='dashboard'&&<Dashboard profile={profile} db={db} setTab={setTab}/>}
+        {tab==='report'&&!isAdmin&&<ReportForm profile={profile} db={db} refresh={refresh} toast={toast}/>}
+        {tab==='monitoring'&&isAdmin&&<Monitoring db={db} refresh={refresh} toast={toast}/>}
+        {tab==='adhoc'&&<AdhocTab profile={profile} db={db} refresh={refresh} toast={toast}/>}
+        {tab==='indicators'&&isAdmin&&<IndicatorsTab profile={profile} db={db} refresh={refresh} toast={toast}/>}
+        {tab==='taskboard'&&<TaskBoard profile={profile} db={db} refresh={refresh} toast={toast}/>}
+        {tab==='reportout'&&isAdmin&&<AnalyticsReport db={db} toast={toast}/>}
+        {tab==='schema'&&isAdmin&&<SchemaBuilder db={db} refresh={refresh} toast={toast}/>}
+        {tab==='audit'&&<Audit db={db}/>}
+        {tab==='settings'&&isAdmin&&<Settings db={db} refresh={refresh} toast={toast}/>}
+      </section>
+      <Toasts list={toasts}/>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
